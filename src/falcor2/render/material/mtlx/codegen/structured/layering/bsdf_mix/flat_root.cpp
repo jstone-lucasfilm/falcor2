@@ -13,7 +13,8 @@
 namespace falcor::mtlx::structured {
 namespace {
 
-constexpr std::size_t EXTRA_BSDF_PROPERTIES_MAX_BSDF_COUNT = 16;
+// ExtraBsdfProperties::max_bsdf_count (material.slang).
+constexpr std::size_t EXTRA_BSDF_PROPERTIES_MAX_BSDF_COUNT = 32;
 
 class SlangEmitter {
 public:

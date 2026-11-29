@@ -324,7 +324,7 @@ public struct MaterialProperties
 
 public struct ExtraBsdfProperties
 {
-    public static const int max_bsdf_count = 16;
+    public static const int max_bsdf_count = 32;
 
     public __init() { }
 
