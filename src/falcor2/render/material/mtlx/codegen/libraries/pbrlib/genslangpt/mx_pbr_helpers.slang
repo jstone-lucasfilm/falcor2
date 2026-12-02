@@ -22,11 +22,16 @@ void mx_roughness_dual(float2 roughness, out float2 result)
 
 void mx_artistic_ior(float3 reflectivity, float3 edge_color, out float3 ior, out float3 extinction)
 {
+    // "Artist Friendly Metallic Fresnel", Ole Gulbrandsen, 2014. As genglsl's
+    // mx_artistic_ior, both inputs are clamped to the mapping's domain: an edge
+    // color above 1 would extrapolate the index past n_min, to a negative index
+    // the conductor Fresnel reads as a dielectric's.
     float3 r = clamp(reflectivity, 0.0, 0.99);
+    float3 g = clamp(edge_color, 0.0, 1.0);
     float3 r_sqrt = sqrt(r);
     float3 n_min = (1.0 - r) / (1.0 + r);
     float3 n_max = (1.0 + r_sqrt) / (1.0 - r_sqrt);
-    ior = lerp(n_max, n_min, edge_color);
+    ior = lerp(n_max, n_min, g);
 
     float3 np1 = ior + 1.0;
     float3 nm1 = ior - 1.0;
