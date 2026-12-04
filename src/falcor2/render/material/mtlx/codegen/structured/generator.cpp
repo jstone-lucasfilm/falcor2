@@ -1385,7 +1385,10 @@ std::unique_ptr<CodeGenResult> generate_impl(const CodeGenDesc& desc, CodeGenCac
     // MaterialX normally supplies default geomprops implicitly. Materialize
     // them before ShaderGraph construction so graph optimization and static
     // analysis see the same explicit inputs as authored graph connections.
-    DocumentTransformPass transforms = DocumentTransformPass::materialize_default_geomprops;
+    // A BSDF shared between a layer's top and a use of its own is classified once
+    // per closure, so each of those contexts gets its own copy first.
+    DocumentTransformPass transforms = DocumentTransformPass::materialize_default_geomprops
+        | DocumentTransformPass::split_shared_closures_by_layering_context;
     const EditableInputPredicate is_editable = [&](const mx::Node& node, const std::string& name)
     {
         return desc.make_editable || desc.editable_param_names.contains(node.getNamePath() + "/" + name)
@@ -1424,13 +1427,17 @@ std::unique_ptr<CodeGenResult> generate_impl(const CodeGenDesc& desc, CodeGenCac
 
     // Search roots already point inside the installed libraries.
     resources.context->getOptions().libraryPrefix = mx::FilePath();
-    // Keep MaterialX's hardware mix-to-weighted-leaves-plus-add rewrite. Besides
-    // its original raster benefit, this folds mix factors into generated leaf
-    // weights and substantially simplifies the structured flat-weight programs.
-    // Add traversal below deliberately preserves the rewritten in1/in2 order:
-    // sampling therefore differs from OSL's native mix CDF order, while eval/pdf
-    // remain equivalent. Do not infer the old mix order from generated node names.
-    resources.context->getOptions().premultipliedBsdfAdd = true;
+    // Keep a BSDF mix as a mix. MaterialX's premultipliedBsdfAdd refactor lowers a
+    // mix with a connected amount to add(multiply(fg, amount), multiply(bg, 1 - amount)),
+    // and folds each factor into the operand's own weight input in place. Where
+    // one closure reaches the mix twice, as the base of
+    // mix(layer(top, base), base, amount) does, the bg path's 1 - amount then
+    // also scales the copy inside the layer, and two nested instances drive that
+    // base to zero. Inside a nodegraph every interface-driven amount is
+    // connected, so a nodegraph instance and the same graph written inline
+    // disagreed (test_materialx_shared_bsdf_input.py). Both layering modes
+    // compose a mix natively.
+    resources.context->getOptions().premultipliedBsdfAdd = false;
     resources.shader_generator->setColorManagementSystem(
         mx::DefaultColorManagementSystem::create(GenslangPtShaderGenerator::TARGET)
     );
@@ -1583,6 +1590,9 @@ std::unique_ptr<CodeGenResult> generate_impl(const CodeGenDesc& desc, CodeGenCac
     analysis.node_emission_facts.combiner_count = layering.combiners.size();
     for (const ClassifiedLayering::BsdfDesc& bsdf : layering.bsdfs) {
         analysis.node_emission_facts.bsdf_types.push_back(bsdf.bsdf_type);
+        analysis.node_emission_facts.bsdf_leaves.push_back(
+            {bsdf.shader_node, bsdf.transmissive && !bsdf.through_material_transmissive}
+        );
         if (bsdf.microfacet_selection) {
             FALCOR_CHECK(
                 bsdf.bsdf_type == microfacet_bsdf_type(*bsdf.microfacet_selection),
