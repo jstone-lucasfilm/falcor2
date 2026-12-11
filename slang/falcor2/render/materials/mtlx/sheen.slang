@@ -301,7 +301,7 @@ public struct MxSheenBSDFImpl<TCoefficients : IMxZeltnerSheenCoefficientPolicy> 
     public RoughnessInformation eval_roughness(const float3 wi)
     {
         RoughnessInformation result = RoughnessInformation(float2(base_roughness, base_roughness), float3(0.0));
-        result.kind = k_bsdf_kind_sheen;
+        result.kind = use_zeltner() ? k_bsdf_kind_sheen_zeltner : k_bsdf_kind_sheen;
         return result;
     }
 

@@ -252,6 +252,9 @@ public static const float k_bsdf_kind_generalized_schlick = 6.f;
 public static const float k_bsdf_kind_translucent = 7.f;
 public static const float k_bsdf_kind_subsurface = 8.f;
 public static const float k_bsdf_kind_hair = 9.f;
+/// A sheen in its zeltner mode, whose roughness is the LTC parameter rather than
+/// the Conty-Kulla width ``k_bsdf_kind_sheen`` reports.
+public static const float k_bsdf_kind_sheen_zeltner = 10.f;
 
 public struct RoughnessInformation
 {
