@@ -141,7 +141,19 @@ float3 layer_pass_through_transmission(
         // leaf every LamaDielectric coat carries beneath its reflection lobe.
         // Zero here dropped the base of every layer(T, base). The closure-tree
         // path computes the same quantity untinted in each lobe's layer_opacity.
-        return active_transmissive_scatter ? saturate(float3(1.0) - albedo.reflection) : physical_transmission;
+        if (active_transmissive_scatter)
+            return saturate(float3(1.0) - albedo.reflection);
+        // An inert lobe, whose tints leave it neither reflecting nor
+        // transmitting, reflects nothing and so passes its base everything,
+        // whatever its scatter mode, as its layer_opacity of zero has it on the
+        // closure-tree path. Its eval_albedo reports it as absorbing, which read
+        // as a pass-through would hide the base: a dielectric that only refracts
+        // is a zero-tint reflection lobe over a transmission lobe. Through-material
+        // transmission is not this row's (material_instance_transmission), so an
+        // inert lobe still transmits nothing out of the material.
+        if (all(albedo.reflection <= float3(0.0)) && all(albedo.transmission <= float3(0.0)))
+            return float3(1.0);
+        return physical_transmission;
     }
     if (mode == LayerPassThroughTransmissionMode.absorption
         || mode == LayerPassThroughTransmissionMode.absorption_unless_transmissive) {

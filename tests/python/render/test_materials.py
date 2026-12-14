@@ -1559,6 +1559,101 @@ def test_a_subsurface_leaf_reports_its_radius(
             assert radius == pytest.approx(np.zeros(3))
 
 
+def _dielectric_over_diffuse(tint: float, scatter_mode: str) -> str:
+    return f"""<?xml version="1.0"?>
+<materialx version="1.39" colorspace="lin_rec709">
+  <oren_nayar_diffuse_bsdf name="base" type="BSDF">
+    <input name="color" type="color3" value="0.5, 0.5, 0.5" />
+  </oren_nayar_diffuse_bsdf>
+  <dielectric_bsdf name="top" type="BSDF">
+    <input name="tint" type="color3" value="{tint}, {tint}, {tint}" />
+    <input name="ior" type="float" value="1.8" />
+    <input name="roughness" type="vector2" value="0.1, 0.1" />
+    <input name="scatter_mode" type="string" value="{scatter_mode}" />
+  </dielectric_bsdf>
+  <layer name="layered" type="BSDF">
+    <input name="top" type="BSDF" nodename="top" />
+    <input name="base" type="BSDF" nodename="base" />
+  </layer>
+  <surface name="surface1" type="surfaceshader">
+    <input name="bsdf" type="BSDF" nodename="layered" />
+  </surface>
+  <surfacematerial name="material" type="material">
+    <input name="surfaceshader" type="surfaceshader" nodename="surface1" />
+  </surfacematerial>
+</materialx>"""
+
+
+def _leaf_properties(device: spy.Device, buffer: str, layering_mode: f2.MaterialXLayeringMode) -> list[dict]:
+    scene = f2.Scene.create(device)
+    material = scene.create_material(
+        f2.MaterialXMaterial,
+        f2.Properties({"mtlx_buffer": buffer, "mtlx_node_name": "material", "mtlx_layering_mode": layering_mode}),
+    )
+    scene.update()
+    module, helper = load_scene_sampling_module(device, scene)
+    extra_func = module["material_collect_extra_bsdf_properties_simple"].as_func().write(helper.bind_scene)
+    uvs = np.array([(0.5, 0.5)], dtype=np.float32)
+    wi = np.array([(0.0, 1.0, 0.0)], dtype=np.float32)
+    cursor = cast(spy.Tensor, extra_func(material, uvs, wi, wi)).cursor()
+    cursor.load()
+    result = cursor[0].read()
+    return [
+        {
+            "kind": float(result["bsdf_kind"][i]),
+            "weight": _float3_array(result["bsdf_weight"][i]),
+            "transmission": _float3_array(result["bsdf_transmission"][i]),
+        }
+        for i in range(int(result["bsdf_count"]))
+    ]
+
+
+@pytest.mark.parametrize("device_type", helpers.DEFAULT_DEVICE_TYPES)
+@pytest.mark.parametrize(
+    "layering_mode",
+    [f2.MaterialXLayeringMode.bsdf_mix, f2.MaterialXLayeringMode.closure_tree],
+)
+def test_a_reflection_top_with_zero_tint_passes_its_whole_base(
+    request: pytest.FixtureRequest,
+    device_type: spy.DeviceType,
+    layering_mode: f2.MaterialXLayeringMode,
+) -> None:
+    # A reflection-only top that reflects nothing hands its base everything,
+    # as its layer_opacity has it on the closure-tree path. The flat layering
+    # once read it as absorbing, which hid the base from the property stream
+    # and the render alike (a Lama dielectric that only refracts is such a top
+    # over its transmission lobe). A tinted top passes 1 - E.
+    _skip_materialx_on_cuda(
+        device_type, f2.MaterialXMaterial, nightly=bool(request.config.getoption("--nightly"))
+    )
+    device = helpers.get_device(device_type)
+
+    def base_weight(tint: float) -> np.ndarray:
+        leaves = _leaf_properties(device, _dielectric_over_diffuse(tint, "R"), layering_mode)
+        bases = [leaf for leaf in leaves if leaf["kind"] != 2.0]
+        assert len(bases) == 1
+        return bases[0]["weight"]
+
+    assert base_weight(0.0) == pytest.approx(np.ones(3), abs=1e-5)
+    tinted = base_weight(1.0)
+    assert np.all(tinted < 0.95) and np.all(tinted > 0.5)
+
+
+@pytest.mark.parametrize("device_type", helpers.DEFAULT_DEVICE_TYPES)
+def test_a_transmissive_top_with_zero_tint_still_transmits_nothing(
+    request: pytest.FixtureRequest, device_type: spy.DeviceType
+) -> None:
+    # Under a transmissive scatter mode the transmission row is light leaving
+    # the material, so an inert lobe keeps reporting none of it.
+    _skip_materialx_on_cuda(
+        device_type, f2.MaterialXMaterial, nightly=bool(request.config.getoption("--nightly"))
+    )
+    device = helpers.get_device(device_type)
+    leaves = _leaf_properties(device, _dielectric_over_diffuse(0.0, "T"), f2.MaterialXLayeringMode.bsdf_mix)
+    for leaf in leaves:
+        assert leaf["transmission"] == pytest.approx(np.zeros(3), abs=1e-6)
+
+
 @pytest.mark.parametrize("device_type", helpers.DEFAULT_DEVICE_TYPES)
 @pytest.mark.parametrize(
     "material_type, texture_property",
