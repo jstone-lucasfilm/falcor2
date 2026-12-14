@@ -42,3 +42,15 @@ public float3 single_scatter_albedo(float3 albedo)
 {
     return subsurface_single_scatter_albedo(albedo);
 }
+
+/// The inversion at an anisotropy, as the walk's medium takes it.
+public float3 anisotropic_single_scatter_albedo(float3 albedo, float anisotropy)
+{
+    return subsurface_single_scatter_albedo(albedo, anisotropy);
+}
+
+/// Wrenninge's fit, for the host side to check against its own transcription.
+public float3 wrenninge_albedo(float3 albedo, float anisotropy)
+{
+    return subsurface_wrenninge_albedo(albedo, anisotropy);
+}

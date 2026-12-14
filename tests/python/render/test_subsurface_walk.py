@@ -10,6 +10,11 @@ through the top face and leaving through it again reflects the authored colour
 reference is the same walk run on the host (``_reference_reflectance``), so the
 test pins the device walk to the model rather than to a fit tolerance; the
 fit's own accuracy is checked separately against its published tolerance.
+
+Under a forward-scattering phase function the inversion is scaled by
+Wrenninge's anisotropy-aware fit (Pixar Technical Memo 17-07, section 6, as
+the production integrator evaluates it), so the slab still reflects
+the authored colour; at zero anisotropy it is Chiang's fit exactly.
 """
 
 from __future__ import annotations
@@ -35,14 +40,55 @@ def _chiang(albedo: np.ndarray) -> np.ndarray:
     return 1.0 - np.exp(-5.09406 * a + 2.61188 * a * a - 4.31805 * a**3)
 
 
-def _reference_reflectance(albedo: float, ior: float = 1.0, paths: int = 200_000, seed: int = 7) -> float:
-    """A host walk on a semi-infinite isotropic slab: the share of energy leaving the top.
+def _wrenninge(albedo: np.ndarray, g: float) -> np.ndarray:
+    """Wrenninge's anisotropy-aware single-scatter albedo, transcribed from the memo's fit."""
+    a = np.asarray(albedo, np.float64)
+    g2, g3, g4, g5, g6, g7 = (g**k for k in range(2, 8))
+    aa = (1.8260523782 - 1.28451056436 * g - 1.79904629312 * g2 + 9.19393289202 * g3 - 22.8215585862 * g4
+          + 32.0234874259 * g5 - 23.6264803333 * g6 + 7.21067002658 * g7)  # fmt: skip
+    bb = 4.98511194385 + 0.127355959438 * np.exp(
+        31.1491581433 * g - 201.847017512 * g2 + 841.576016723 * g3 - 2018.09288505 * g4
+        + 2731.71560286 * g5 - 1935.41424244 * g6 + 559.009054474 * g7
+    )  # fmt: skip
+    cc = (1.09686102424 - 0.394704063468 * g + 1.05258115941 * g2 - 8.83963712726 * g3 + 28.8643230661 * g4
+          - 46.8802913581 * g5 + 38.5402837518 * g6 - 12.7181042538 * g7)  # fmt: skip
+    dd = (0.496310210422 + 0.360146581622 * g - 2.15139309747 * g2 + 17.8896899217 * g3 - 55.2984010333 * g4
+          + 82.065982243 * g5 - 58.5106008578 * g6 + 15.8478295021 * g7)  # fmt: skip
+    ee = 4.23190299701 + 0.00310603949088 * np.exp(
+        76.7316253952 * g - 594.356773233 * g2 + 2448.8834203 * g3 - 5576.68528998 * g4
+        + 7116.60171912 * g5 - 4763.54467887 * g6 + 1303.5318055 * g7
+    )  # fmt: skip
+    ff = (2.40602999408 - 2.51814844609 * g + 9.18494908356 * g2 - 79.2191708682 * g3 + 259.082868209 * g4
+          - 403.613804597 * g5 + 302.85712436 * g6 - 87.4370473567 * g7)  # fmt: skip
+    blend = a**0.25
+    return (1.0 - blend) * aa * np.arctan(bb * a) ** cc + blend * dd * np.arctan(ee * a) ** ff
+
+
+def _single_scatter_albedo(albedo: float, anisotropy: float) -> float:
+    """The walk's inversion: Chiang's fit, scaled by Wrenninge's anisotropic over its isotropic value."""
+    chiang = float(_chiang(albedo))
+    if anisotropy <= 0.0:
+        return chiang
+    return float(np.clip(chiang * _wrenninge(albedo, anisotropy) / _wrenninge(albedo, 0.0), 0.0, 1.0))
+
+
+def _henyey_greenstein_cosine(g: float, u: np.ndarray) -> np.ndarray:
+    s = (1.0 - g * g) / (1.0 - g + 2.0 * g * u)
+    return (1.0 + g * g - s * s) / (2.0 * g)
+
+
+def _reference_reflectance(
+    albedo: float, ior: float = 1.0, anisotropy: float = 0.0, paths: int = 200_000, seed: int = 7
+) -> float:
+    """A host walk on a semi-infinite slab: the share of energy leaving the top.
 
     Entry is cosine-weighted into the slab. Total internal reflection at ``1/ior``
-    is tested on the entry segment only, as the device walk does.
+    is tested on the entry segment only, as the device walk does. A non-zero
+    ``anisotropy`` deflects each direction by Henyey-Greenstein about a uniform
+    azimuth; at zero it is drawn uniformly, as for isotropic scattering.
     """
     rng = np.random.default_rng(seed)
-    alpha = float(_chiang(albedo))
+    alpha = _single_scatter_albedo(albedo, anisotropy)
     sin2_critical = 1.0 / (ior * ior) if ior > 1.0 else 1.0
     z = np.zeros(paths)
     mu = np.sqrt(rng.random(paths))
@@ -50,7 +96,7 @@ def _reference_reflectance(albedo: float, ior: float = 1.0, paths: int = 200_000
     first = np.ones(paths, bool)
     alive = np.ones(paths, bool)
     out = 0.0
-    for _ in range(4000):
+    for _ in range(20000):
         idx = np.flatnonzero(alive)
         if idx.size == 0:
             break
@@ -67,7 +113,16 @@ def _reference_reflectance(albedo: float, ior: float = 1.0, paths: int = 200_000
         inside = idx[~escaped]
         z[inside] = z_new[~escaped]
         weight[inside] *= alpha
-        mu[inside] = 2.0 * rng.random(inside.size) - 1.0
+        if anisotropy == 0.0:
+            mu[inside] = 2.0 * rng.random(inside.size) - 1.0
+        else:
+            cos_theta = _henyey_greenstein_cosine(anisotropy, rng.random(inside.size))
+            sin_theta = np.sqrt(np.maximum(0.0, 1.0 - cos_theta * cos_theta))
+            phi = 2.0 * np.pi * rng.random(inside.size)
+            m = mu[inside]
+            mu[inside] = np.clip(
+                m * cos_theta + np.sqrt(np.maximum(0.0, 1.0 - m * m)) * sin_theta * np.cos(phi), -1.0, 1.0
+            )
         first[inside] = False
         low = inside[weight[inside] < 0.2]
         survive = rng.random(low.size) < weight[low] / 0.2
@@ -159,6 +214,62 @@ def test_slab_reflectance_is_the_authored_albedo(device_type: spy.DeviceType, de
     # The inversion's purpose: a semi-infinite slab reflects the authored colour.
     for albedo in (0.2, 0.5):
         assert _device_reflectance(device, albedo) == pytest.approx(albedo, rel=0.06)
+
+
+@pytest.mark.parametrize("device_type", helpers.DEFAULT_DEVICE_TYPES)
+def test_wrenninge_fit_matches_its_transcription(device_type: spy.DeviceType, device: spy.Device) -> None:
+    scene = _slab_scene(device)
+    helper = SceneShaderHelper(device)
+    module, _ = helper.prepare(scene, spy.Module.load_from_file(device, "render/test_subsurface_walk.slang"))
+    for g in (0.0, 0.3, 0.6, 0.8, 0.95):
+        for a in (0.05, 0.3, 0.7):
+            value = module.wrenninge_albedo(spy.float3(a), g)
+            np.testing.assert_allclose(np.array([value.x, value.y, value.z]), _wrenninge(a, g), rtol=1e-4)
+
+
+@pytest.mark.parametrize("device_type", helpers.DEFAULT_DEVICE_TYPES)
+def test_isotropic_inversion_is_chiangs_fit_exactly(device_type: spy.DeviceType, device: spy.Device) -> None:
+    # An isotropic walk is unchanged by the anisotropy-aware inversion, to the bit.
+    scene = _slab_scene(device)
+    helper = SceneShaderHelper(device)
+    module, _ = helper.prepare(scene, spy.Module.load_from_file(device, "render/test_subsurface_walk.slang"))
+    for a in (0.0, 0.05, 0.3, 0.7, 1.0):
+        chiang = module.single_scatter_albedo(spy.float3(a))
+        for g in (0.0, -0.3):
+            value = module.anisotropic_single_scatter_albedo(spy.float3(a), g)
+            assert (value.x, value.y, value.z) == (chiang.x, chiang.y, chiang.z)
+
+
+@pytest.mark.parametrize("device_type", helpers.DEFAULT_DEVICE_TYPES)
+def test_anisotropic_inversion_stays_an_albedo(device_type: spy.DeviceType, device: spy.Device) -> None:
+    scene = _slab_scene(device)
+    helper = SceneShaderHelper(device)
+    module, _ = helper.prepare(scene, spy.Module.load_from_file(device, "render/test_subsurface_walk.slang"))
+    for g in (0.3, 0.8, 1.0):
+        for a in (0.0, 0.5, 1.0):
+            value = module.anisotropic_single_scatter_albedo(spy.float3(a), g)
+            assert all(np.isfinite(v) and 0.0 <= v <= 1.0 for v in (value.x, value.y, value.z))
+        value = module.anisotropic_single_scatter_albedo(spy.float3(0.5), g)
+        assert value.x == pytest.approx(_single_scatter_albedo(0.5, g), rel=1e-4)
+
+
+@pytest.mark.parametrize("device_type", helpers.DEFAULT_DEVICE_TYPES)
+def test_anisotropic_slab_reflectance_matches_the_reference_walk(
+    device_type: spy.DeviceType, device: spy.Device
+) -> None:
+    measured = _device_reflectance(device, 0.4, anisotropy=0.6)
+    expected = _reference_reflectance(0.4, anisotropy=0.6)
+    assert measured == pytest.approx(expected, rel=0.03, abs=0.004)
+
+
+@pytest.mark.parametrize("device_type", helpers.DEFAULT_DEVICE_TYPES)
+@pytest.mark.parametrize("anisotropy", [0.6, 0.8])
+def test_anisotropic_slab_reflectance_is_the_authored_albedo(
+    device_type: spy.DeviceType, device: spy.Device, anisotropy: float
+) -> None:
+    # Chiang's fit alone reflects 56-76% of the albedo at 0.6 and 33-57% at 0.8 here.
+    for albedo in (0.3, 0.6):
+        assert _device_reflectance(device, albedo, anisotropy=anisotropy) == pytest.approx(albedo, rel=0.06)
 
 
 @pytest.mark.parametrize("device_type", helpers.DEFAULT_DEVICE_TYPES)

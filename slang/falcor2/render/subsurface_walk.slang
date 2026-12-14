@@ -13,7 +13,10 @@ implementing render;
 ///
 /// * The authored colour is the multiple-scattering albedo a semi-infinite slab
 ///   reflects; it is inverted to the single-scatter albedo of the medium with
-///   Chiang's fit, ``alpha = 1 - exp(-5.09406 a + 2.61188 a^2 - 4.31805 a^3)``.
+///   Chiang's fit, ``alpha = 1 - exp(-5.09406 a + 2.61188 a^2 - 4.31805 a^3)``,
+///   which is fitted for isotropic scattering. Under a non-zero anisotropy it is
+///   scaled by the anisotropy's effect in the fit of [Wrenninge2017], so that the
+///   slab still reflects the authored colour (``subsurface_single_scatter_albedo``).
 /// * The radius is the mean free path per channel: extinction is its inverse,
 ///   and scattering is ``alpha * extinction``. The RGB walk samples distances
 ///   from one channel at a time (a hero channel, picked in proportion to the
@@ -28,6 +31,10 @@ implementing render;
 /// [Chiang2016] Chiang, M. J.-Y., Kutz, P., and Burley, B. "Practical and
 /// controllable subsurface scattering for production path tracing." ACM
 /// SIGGRAPH 2016 Talks.
+///
+/// [Wrenninge2017] Wrenninge, M., Villemin, R., and Hery, C. "Path traced
+/// subsurface scattering using anisotropic phase functions and non-exponential
+/// free flights." Pixar Technical Memo 17-07, 2017, section 6.
 
 /// Whether subsurface lobes walk (``MxSubsurfaceBSDF``). A path tracer that handles
 /// ``BSDFFlags::subsurface`` samples exports it true; everything else (the
@@ -54,7 +61,8 @@ public struct SubsurfaceParameters
     public float ior = 1.0;
 }
 
-/// Chiang's inversion of a multiple-scattering albedo to a single-scatter albedo.
+/// Chiang's inversion of a multiple-scattering albedo to a single-scatter albedo,
+/// for isotropic scattering.
 public float3 subsurface_single_scatter_albedo(const float3 albedo)
 {
     const float3 a = saturate(albedo);
@@ -62,12 +70,62 @@ public float3 subsurface_single_scatter_albedo(const float3 albedo)
     return 1.0 - exp(-5.09406 * a + 2.61188 * a2 - 4.31805 * a2 * a);
 }
 
+/// The single-scatter albedo of Wrenninge's anisotropy-aware fit, for a
+/// Henyey-Greenstein medium of anisotropy ``g`` in [0, 1] (section 6 of
+/// [Wrenninge2017], as the production integrator evaluates it).
+public float3 subsurface_wrenninge_albedo(const float3 albedo, const float g)
+{
+    const float g2 = g * g;
+    const float g3 = g2 * g;
+    const float g4 = g3 * g;
+    const float g5 = g4 * g;
+    const float g6 = g5 * g;
+    const float g7 = g6 * g;
+    const float aa = 1.8260523782 - 1.28451056436 * g - 1.79904629312 * g2 + 9.19393289202 * g3
+        - 22.8215585862 * g4 + 32.0234874259 * g5 - 23.6264803333 * g6 + 7.21067002658 * g7;
+    const float bb = 4.98511194385
+        + 0.127355959438
+            * exp(31.1491581433 * g - 201.847017512 * g2 + 841.576016723 * g3 - 2018.09288505 * g4
+                  + 2731.71560286 * g5 - 1935.41424244 * g6 + 559.009054474 * g7);
+    const float cc = 1.09686102424 - 0.394704063468 * g + 1.05258115941 * g2 - 8.83963712726 * g3
+        + 28.8643230661 * g4 - 46.8802913581 * g5 + 38.5402837518 * g6 - 12.7181042538 * g7;
+    const float dd = 0.496310210422 + 0.360146581622 * g - 2.15139309747 * g2 + 17.8896899217 * g3
+        - 55.2984010333 * g4 + 82.065982243 * g5 - 58.5106008578 * g6 + 15.8478295021 * g7;
+    const float ee = 4.23190299701
+        + 0.00310603949088
+            * exp(76.7316253952 * g - 594.356773233 * g2 + 2448.8834203 * g3 - 5576.68528998 * g4
+                  + 7116.60171912 * g5 - 4763.54467887 * g6 + 1303.5318055 * g7);
+    const float ff = 2.40602999408 - 2.51814844609 * g + 9.18494908356 * g2 - 79.2191708682 * g3
+        + 259.082868209 * g4 - 403.613804597 * g5 + 302.85712436 * g6 - 87.4370473567 * g7;
+    const float3 a = saturate(albedo);
+    const float3 blend = pow(a, 0.25);
+    return (1.0 - blend) * aa * pow(atan(bb * a), cc) + blend * dd * pow(atan(ee * a), ff);
+}
+
+/// The single-scatter albedo for a medium of Henyey-Greenstein anisotropy
+/// ``anisotropy``. Chiang's fit is for isotropic scattering, under which a
+/// forward-scattering medium reflects well below the authored albedo (at 0.8 a
+/// quarter to a half of it); Wrenninge's fit holds for any anisotropy in [0, 1].
+/// Chiang's fit is scaled by the ratio of Wrenninge's at the anisotropy to
+/// Wrenninge's isotropic value, so that an isotropic medium keeps Chiang's fit
+/// exactly. A negative anisotropy, outside both fits, keeps Chiang's fit.
+public float3 subsurface_single_scatter_albedo(const float3 albedo, const float anisotropy)
+{
+    const float3 chiang = subsurface_single_scatter_albedo(albedo);
+    if (!(anisotropy > 0.0))
+        return chiang;
+    const float g = min(anisotropy, 1.0);
+    const float3 isotropic = subsurface_wrenninge_albedo(albedo, 0.0);
+    const float3 anisotropic = subsurface_wrenninge_albedo(albedo, g);
+    return saturate(select(isotropic > 0.0, chiang * anisotropic / max(isotropic, 1e-30), chiang));
+}
+
 /// The homogeneous medium a subsurface lobe's parameters describe.
 public HomogeneousMediumProperties subsurface_medium(const SubsurfaceParameters params)
 {
     // A zero radius is no scattering at all: an extinction too large to travel.
     const float3 sigma_t = select(params.radius > 0.0, 1.0 / max(params.radius, 1e-30), float3(1e30));
-    const float3 sigma_s = subsurface_single_scatter_albedo(params.albedo) * sigma_t;
+    const float3 sigma_s = subsurface_single_scatter_albedo(params.albedo, params.anisotropy) * sigma_t;
     HomogeneousMediumProperties medium = {};
     medium.sigma_s = sigma_s;
     medium.sigma_a = sigma_t - sigma_s;
