@@ -124,8 +124,10 @@ public struct MxSubsurfaceBSDF : ILayerableBSDF
 
     public AlbedoContributions eval_albedo(const float3 wi)
     {
-        const float3 reflection = saturate(albedo_value);
-        return AlbedoContributions(reflection, float3(1.0) - reflection, float3(0.0), float3(0.0));
+        // Floored at 0, not held to 1: a color above 1 is reported as the lobe
+        // evaluates it (translucent.slang's eval_albedo).
+        const float3 reflection = max(albedo_value, float3(0.0));
+        return AlbedoContributions(reflection, max(float3(0.0), float3(1.0) - reflection), float3(0.0), float3(0.0));
     }
 
     public RoughnessInformation eval_roughness(const float3 wi)

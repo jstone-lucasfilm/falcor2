@@ -69,8 +69,13 @@ public struct MxTranslucentBSDF : ILayerableBSDF
 
     public AlbedoContributions eval_albedo(const float3 wi)
     {
-        const float3 transmission = saturate(albedo_value);
-        return AlbedoContributions(float3(0.0), float3(0.0), transmission, float3(1.0) - transmission);
+        // The color as the lobe evaluates it, floored at 0 but not held to 1: a
+        // color above 1 transmits more than reaches it, as the lobe renders and
+        // as RenderMan's Lama renders it, and the property stream reports what
+        // the lobe does. Saturating it here read a color graded to 3.1 as 1.
+        // The absorption row holds at 0 where the color passes 1.
+        const float3 transmission = max(albedo_value, float3(0.0));
+        return AlbedoContributions(float3(0.0), float3(0.0), transmission, max(float3(0.0), float3(1.0) - transmission));
     }
 
     public RoughnessInformation eval_roughness(const float3 wi)

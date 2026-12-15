@@ -1602,10 +1602,56 @@ def _leaf_properties(device: spy.Device, buffer: str, layering_mode: f2.Material
         {
             "kind": float(result["bsdf_kind"][i]),
             "weight": _float3_array(result["bsdf_weight"][i]),
+            "albedo": _float3_array(result["bsdf_albedo"][i]),
             "transmission": _float3_array(result["bsdf_transmission"][i]),
         }
         for i in range(int(result["bsdf_count"]))
     ]
+
+
+def _single_leaf(node: str, color: tuple[float, float, float], row: str) -> str:
+    extra = '<input name="radius" type="color3" value="1, 1, 1" />' if node == "subsurface_bsdf" else ""
+    return f"""<?xml version="1.0"?>
+<materialx version="1.39" colorspace="lin_rec709">
+  <{node} name="leaf" type="BSDF">
+    <input name="color" type="color3" value="{color[0]}, {color[1]}, {color[2]}" />
+    {extra}
+  </{node}>
+  <surface name="surface1" type="surfaceshader">
+    <input name="bsdf" type="BSDF" nodename="leaf" />
+  </surface>
+  <surfacematerial name="material" type="material">
+    <input name="surfaceshader" type="surfaceshader" nodename="surface1" />
+  </surfacematerial>
+</materialx>"""
+
+
+@pytest.mark.parametrize("device_type", helpers.DEFAULT_DEVICE_TYPES)
+@pytest.mark.parametrize(
+    "node, row",
+    [
+        ("translucent_bsdf", "transmission"),
+        ("oren_nayar_diffuse_bsdf", "albedo"),
+        ("burley_diffuse_bsdf", "albedo"),
+        ("subsurface_bsdf", "albedo"),
+    ],
+)
+def test_a_diffuse_leaf_reports_a_color_above_one_as_authored(
+    request: pytest.FixtureRequest, device_type: spy.DeviceType, node: str, row: str
+) -> None:
+    # A color is a soft [0, 1]: a graded color above 1 scatters more than
+    # reaches it, as the lobe evaluates it and as RenderMan's Lama renders it,
+    # so the property stream reports it unclamped. Saturating the row read a
+    # translucent color of 3.1 as 1. Below 0 it is floored.
+    _skip_materialx_on_cuda(
+        device_type, f2.MaterialXMaterial, nightly=bool(request.config.getoption("--nightly"))
+    )
+    device = helpers.get_device(device_type)
+    leaves = _leaf_properties(
+        device, _single_leaf(node, (3.0, 1.5, 0.25), row), f2.MaterialXLayeringMode.bsdf_mix
+    )
+    assert len(leaves) == 1
+    assert leaves[0][row] == pytest.approx(np.array([3.0, 1.5, 0.25]), rel=1e-5)
 
 
 @pytest.mark.parametrize("device_type", helpers.DEFAULT_DEVICE_TYPES)
