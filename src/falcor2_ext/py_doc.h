@@ -3256,6 +3256,13 @@ subsequent geometries use successive GeometryInstanceIDs.
 
 static const char *mkd_doc_falcor_GeometryInstance_geometry_instance_id = R"doc(GeometryInstanceID assigned to this geometry instance.)doc";
 
+static const char *mkd_doc_falcor_GeometryInstance_instance_mask =
+R"doc(Ray-tracing instance mask, tested against each ray's instance inclusion
+mask. Defaults to INSTANCE_MASK_BIT_REGULAR_GEOMETRY, which every regular
+ray includes. A mask without that bit hides the instance from every ray
+whose inclusion mask lacks its bits, so a renderer can limit an instance
+to the rays it chooses, such as camera rays alone.)doc";
+
 static const char *mkd_doc_falcor_GeometryInstance_m_geometry = R"doc()doc";
 
 static const char *mkd_doc_falcor_GeometryInstance_m_materials = R"doc()doc";

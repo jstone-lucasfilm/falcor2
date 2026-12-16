@@ -27,6 +27,16 @@ void GeometryInstance::set_materials(const std::vector<Material*>& materials)
     }
 }
 
+void GeometryInstance::set_instance_mask(uint8_t instance_mask)
+{
+    if (instance_mask == m_instance_mask)
+        return;
+    m_instance_mask = instance_mask;
+    // The render instance takes the mask in place, without being rebuilt.
+    if (m_render_geometry_instance)
+        m_scene->_render_scene()->update_geometry_instance_mask(m_render_geometry_instance, instance_mask);
+}
+
 size_t GeometryInstance::material_slot_count() const
 {
     size_t slot_count = std::max(m_materials.size(), size_t(geometry_instance_count()));
@@ -132,6 +142,7 @@ void GeometryInstance::update_render_state()
             }
             desc.material_ids = material_ids;
             desc.enable_backface_culling = compute_backface_culling();
+            desc.instance_mask = m_instance_mask;
             m_render_geometry_instance = render_scene->create_geometry_instance(desc);
         }
     }

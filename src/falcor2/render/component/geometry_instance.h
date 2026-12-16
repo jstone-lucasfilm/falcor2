@@ -25,6 +25,13 @@ public:
     const std::vector<Material*>& materials() const { return m_materials; }
     void set_materials(const std::vector<Material*>& materials);
 
+    /// Ray-tracing instance mask, tested against each ray's instance inclusion mask.
+    /// Defaults to INSTANCE_MASK_BIT_REGULAR_GEOMETRY, which every regular ray includes. A mask
+    /// without that bit hides the instance from every ray whose inclusion mask lacks its bits,
+    /// so a renderer can limit an instance to the rays it chooses, such as camera rays alone.
+    uint8_t instance_mask() const { return m_instance_mask; }
+    void set_instance_mask(uint8_t instance_mask);
+
     /// Number of material slots available for indexed assignment.
     size_t material_slot_count() const;
     /// Assign a material to one slot, growing the material list as needed.
@@ -68,6 +75,7 @@ private:
 
     Geometry* m_geometry{nullptr};
     std::vector<Material*> m_materials;
+    uint8_t m_instance_mask{static_cast<uint8_t>(shared::INSTANCE_MASK_BIT_REGULAR_GEOMETRY)};
 
     RenderGeometryInstanceHandle m_render_geometry_instance;
 };

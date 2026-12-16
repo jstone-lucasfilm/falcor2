@@ -797,6 +797,7 @@ NB_NOINLINE void bind_geometry_types(nb::module_& m)
     nb::class_<GeometryInstance, Component>(m, "GeometryInstance", D(GeometryInstance))
         .DEF_PROP_RW(GeometryInstance, geometry)
         .DEF_PROP_RW(GeometryInstance, materials, nb::rv_policy::reference_internal)
+        .DEF_PROP_RW(GeometryInstance, instance_mask)
         .DEF_PROP_RO(GeometryInstance, geometry_instance_id)
         .DEF_PROP_RO(GeometryInstance, geometry_instance_count)
         .def(
