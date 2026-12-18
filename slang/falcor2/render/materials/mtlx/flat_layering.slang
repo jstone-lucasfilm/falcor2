@@ -229,6 +229,22 @@ public BsdfCompatibilityAlbedo bsdf_compatibility_albedo(
     return result;
 }
 
+/// Whether a mixture's leaf scatters into a lobe type the context's hint accepts.
+///
+/// A caller that excludes lobe types (a path tracer allowing no caustics, after a
+/// diffuse bounce) narrows ``BSDFContext.sample_lobe_types_hint``; a leaf all of
+/// whose types it leaves out contributes nothing to the mixture's value or
+/// density, and a sample of it is rejected, so the mixture's density stays the
+/// one its accepted leaves are sampled with. The leaf's types are read from the
+/// kind it reports (``bsdf_kind_lobe_types``), and only where the hint narrows.
+public bool accepts_leaf<TBsdf : IBSDF>(TBsdf bsdf, const float3 local_wi, const BSDFContext bc)
+{
+    if (bc.sample_lobe_types_hint == BSDFFlags::all)
+        return true;
+    const BSDFFlags types = bsdf_kind_lobe_types(bsdf.eval_roughness(local_wi).kind);
+    return (uint(types) & uint(bc.sample_lobe_types_hint)) != 0;
+}
+
 public BSDFEval eval_bsdf_with_pdf<TBsdf : IBSDF>(
     TBsdf bsdf,
     const float3 bsdf_weight,
@@ -242,6 +258,8 @@ public BSDFEval eval_bsdf_with_pdf<TBsdf : IBSDF>(
         return BSDFEval();
     }
     float3 local_wi = bsdf_frame.to_local(wi);
+    if (!accepts_leaf(bsdf, local_wi, bc))
+        return BSDFEval();
     float3 local_wo = bsdf_frame.to_local(wo);
     BSDFEval result = bsdf.eval_with_pdf(local_wi, local_wo, bc);
     result.value *= bsdf_weight;
@@ -264,6 +282,8 @@ public bool sample_bsdf<TBsdf : IBSDF>(
         return false;
     }
     float3 local_wi = bsdf_frame.to_local(wi);
+    if (!accepts_leaf(bsdf, local_wi, bc))
+        return false;
     BSDFSample local_sample = {};
     bool valid = bsdf.sample(local_wi, input, bc, local_sample);
     if (!valid)

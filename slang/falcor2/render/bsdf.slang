@@ -36,6 +36,14 @@ public struct BSDFSampleInput
     /// Uniform random bits for auxiliary sampling; every uint value is valid.
     /// Preserved when routing to a selected child.
     public uint aux_seed;
+    /// Lobe types the caller rejects: a path tracer that allows no caustics
+    /// excludes the specular lobes after a diffuse bounce, so that light
+    /// reaches a diffuse surface through no specular one. A material that honors it
+    /// samples only the rest, and one that does not leaves the caller to reject
+    /// a sample of an excluded type. ``none``, the default and the zero value,
+    /// excludes nothing, so a zero-initialized input samples every lobe. Not a
+    /// random dimension: ``make_bsdf_sample_input`` draws none for it.
+    public BSDFFlags lobes_excluded = BSDFFlags::none;
 
     /// Preserve direction coordinates and seed while conditioning a selected mixture interval.
     public BSDFSampleInput with_remapped_lobe(float cdf_begin, float probability)
@@ -241,7 +249,8 @@ AlbedoContributions operator*(const float f, const AlbedoContributions b)
 /// Leaf closure kinds for the property stream's kind row. Small integers exact
 /// in half precision; 0 stays "unreported" so aggregates, forwarding wrappers
 /// and non-MaterialX materials report nothing rather than something false.
-/// Reported for property extraction only; nothing in transport reads a kind.
+/// Reported for property extraction, and read in transport only to restrict a
+/// mixture to the lobe types a caller accepts (``bsdf_kind_lobe_types``).
 public static const float k_bsdf_kind_none = 0.f;
 public static const float k_bsdf_kind_conductor = 1.f;
 public static const float k_bsdf_kind_dielectric = 2.f;
@@ -255,6 +264,30 @@ public static const float k_bsdf_kind_hair = 9.f;
 /// A sheen in its zeltner mode, whose roughness is the LTC parameter rather than
 /// the Conty-Kulla width ``k_bsdf_kind_sheen`` reports.
 public static const float k_bsdf_kind_sheen_zeltner = 10.f;
+
+/// The lobe types a leaf of ``kind`` scatters into, as a caustics policy
+/// classes them: the diffuse, translucent and subsurface leaves are diffuse,
+/// and the dielectric, conductor, Schlick, sheen and hair leaves specular
+/// (glossy or delta here, and the hair's curve lobe). An unreported kind
+/// scatters into every type, so it is never excluded.
+public BSDFFlags bsdf_kind_lobe_types(const float kind)
+{
+    if (kind == k_bsdf_kind_oren_nayar_diffuse || kind == k_bsdf_kind_burley_diffuse)
+        return BSDFFlags::diffuse_reflection;
+    if (kind == k_bsdf_kind_translucent)
+        return BSDFFlags::diffuse_transmission;
+    if (kind == k_bsdf_kind_subsurface)
+        return BSDFFlags(uint(BSDFFlags::diffuse_reflection) | uint(BSDFFlags::subsurface));
+    if (kind == k_bsdf_kind_none)
+        return BSDFFlags::all;
+    return BSDFFlags(uint(BSDFFlags::glossy) | uint(BSDFFlags::delta) | uint(BSDFFlags::curve));
+}
+
+/// Whether a BSDF of these lobe types scatters into any type ``excluded`` leaves.
+public bool lobes_remain(const BSDFFlags lobe_types, const BSDFFlags excluded)
+{
+    return (uint(lobe_types) & ~uint(excluded)) != 0;
+}
 
 public struct RoughnessInformation
 {

@@ -102,6 +102,24 @@ public interface IMaterialInstance
         const BSDFComponent component = BSDFComponent::full_response
     );
 
+    /// Evaluates the full response without the lobe types ``excluded`` names, value and density.
+    /// The density is the one ``sample`` draws with when given the same exclusion
+    /// (``BSDFSampleInput.lobes_excluded``), so next-event estimation and sampling
+    /// weight each other consistently. The default restricts the material whole:
+    /// all of it where any of its lobe types remain (``get_lobe_types``), nothing
+    /// where none does. A material of several lobes that can restrict them one by
+    /// one (a MaterialX mixture) overrides it.
+    /// @param si Accepted surface interaction, including the incident direction in world space.
+    /// @param wo_ws Normalized outgoing direction in world space, pointing away from the surface.
+    /// @param excluded Lobe types to leave out; ``BSDFFlags::none`` evaluates every lobe.
+    /// @return Scattering value and solid-angle density of the remaining lobes.
+    public BSDFEval eval_lobes_with_pdf(const SurfaceInteraction si, const float3 wo_ws, const BSDFFlags excluded)
+    {
+        if (excluded != BSDFFlags::none && !lobes_remain(get_lobe_types(si), excluded))
+            return BSDFEval();
+        return eval_with_pdf(si, wo_ws);
+    }
+
     /// Evaluates the selected joint density, or the marginal density for full response.
     /// @param si Accepted surface interaction, including the incident direction in world space.
     /// @param wo_ws Normalized outgoing direction in world space, pointing away from the surface.
