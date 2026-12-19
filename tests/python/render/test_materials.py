@@ -1473,12 +1473,14 @@ def test_a_closure_shared_with_a_coat_still_transmits_on_its_own(
 
 
 _SUBSURFACE_RADIUS = (0.4, 0.2, 0.1)
+_SUBSURFACE_ANISOTROPY = 0.6
 
 _SUBSURFACE_UNDER_COAT = f"""<?xml version="1.0"?>
 <materialx version="1.39" colorspace="lin_rec709">
   <subsurface_bsdf name="skin" type="BSDF">
     <input name="color" type="color3" value="0.8, 0.5, 0.35" />
     <input name="radius" type="color3" value="{', '.join(map(str, _SUBSURFACE_RADIUS))}" />
+    <input name="anisotropy" type="float" value="{_SUBSURFACE_ANISOTROPY}" />
   </subsurface_bsdf>
   <oren_nayar_diffuse_bsdf name="base" type="BSDF">
     <input name="color" type="color3" value="0.5, 0.5, 0.5" />
@@ -1511,15 +1513,16 @@ _SUBSURFACE_UNDER_COAT = f"""<?xml version="1.0"?>
     "layering_mode",
     [f2.MaterialXLayeringMode.bsdf_mix, f2.MaterialXLayeringMode.closure_tree],
 )
-def test_a_subsurface_leaf_reports_its_radius(
+def test_a_subsurface_leaf_reports_its_radius_and_anisotropy(
     request: pytest.FixtureRequest,
     device_type: spy.DeviceType,
     layering_mode: f2.MaterialXLayeringMode,
 ) -> None:
-    # The albedo row carries a subsurface leaf's colour, and its radius rides
-    # the extinction row, which the leaf's kind distinguishes from a
-    # conductor's k: a consumer of the property stream can see its scattering
-    # distance. The non-conductor leaves beside it report zero there.
+    # The albedo row carries a subsurface leaf's colour, its radius rides the
+    # extinction row and its anisotropy the index row, which the leaf's kind
+    # distinguishes from a conductor's k and n: a consumer of the property
+    # stream can see its scattering distance and its transport length. The
+    # non-conductor leaves beside it report zero there.
     _skip_materialx_on_cuda(
         device_type, f2.MaterialXMaterial, nightly=bool(request.config.getoption("--nightly"))
     )
@@ -1551,9 +1554,11 @@ def test_a_subsurface_leaf_reports_its_radius(
     count = int(result["bsdf_count"])
     kinds = [float(result["bsdf_kind"][i]) for i in range(count)]
     radii = [_float3_array(result["bsdf_extinction"][i]) for i in range(count)]
+    indices = [_float3_array(result["bsdf_ior"][i]) for i in range(count)]
     subsurface = [i for i, kind in enumerate(kinds) if kind == 8.0]
     assert len(subsurface) == 1
     assert radii[subsurface[0]] == pytest.approx(np.array(_SUBSURFACE_RADIUS), rel=1e-5)
+    assert indices[subsurface[0]] == pytest.approx(np.full(3, _SUBSURFACE_ANISOTROPY), rel=1e-5)
     for i, radius in enumerate(radii):
         if i != subsurface[0]:
             assert radius == pytest.approx(np.zeros(3))

@@ -355,7 +355,8 @@ public struct ExtraBsdfProperties
     public float3 bsdf_scratch[max_bsdf_count] = {};   ///< Scratch direction and depth
     public float3 bsdf_extinction[max_bsdf_count] = {}; ///< Conductor extinction k; a subsurface leaf's mean free
                                                         ///< path in scene units (by bsdf_kind); zero otherwise
-    public float3 bsdf_ior[max_bsdf_count] = {};       ///< Conductor refractive index n, zero for non-conductors
+    public float3 bsdf_ior[max_bsdf_count] = {};       ///< Conductor refractive index n; a subsurface leaf's
+                                                       ///< anisotropy (by bsdf_kind); zero otherwise
     public float3 bsdf_transmission[max_bsdf_count] = {}; ///< Through-material transmission albedo, zero for opaque
                                                           ///< leaves; a reflection-only layer's pass-through share is
                                                           ///< NOT reported here (bsdf_albedo stays reflection-only)

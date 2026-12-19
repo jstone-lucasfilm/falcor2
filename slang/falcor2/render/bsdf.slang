@@ -306,7 +306,8 @@ public struct RoughnessInformation
     /// Reported beside k for the same reason and read by nothing in transport:
     /// (F0, k) alone determines n only up to a two-root quadratic whose branch
     /// has to be chosen by a physical argument, and reporting n retires that
-    /// ambiguity outright.
+    /// ambiguity outright. For a subsurface leaf, its anisotropy in every
+    /// channel, for the same reason the radius shares the extinction row.
     public float3 ior;
     /// Which leaf closure reported these quantities (a ``k_bsdf_kind_*``
     /// value), so a consumer no longer infers the kind from a discriminator

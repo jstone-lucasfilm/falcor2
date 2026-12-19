@@ -29,8 +29,8 @@ namespace mtlx {
 /// Property reports are unchanged by the walk: the authored colour is the
 /// albedo a semi-infinite slab of the medium reflects, which is what a
 /// consumer of the albedo row expects, and the radius is reported in the
-/// extinction row (``RoughnessInformation.extinction``) whether or not the walk
-/// runs.
+/// extinction row (``RoughnessInformation.extinction``) and the anisotropy in
+/// the index row (``RoughnessInformation.ior``) whether or not the walk runs.
 public struct MxSubsurfaceBSDF : ILayerableBSDF
 {
     public float3 albedo_value = {};
@@ -135,9 +135,13 @@ public struct MxSubsurfaceBSDF : ILayerableBSDF
         // Subsurface has no anisotropic roughness control; mark it
         // diffuse-equivalent for IBSDF.eval_roughness consumers.
         RoughnessInformation result = RoughnessInformation(float2(1.0, 1.0), float3(0.0));
-        // The radius rides the extinction row (``RoughnessInformation.extinction``),
-        // which no other quantity uses for a subsurface leaf.
+        // The radius rides the extinction row (``RoughnessInformation.extinction``)
+        // and the anisotropy the index row, which no other quantity uses for a
+        // subsurface leaf. Together they give the lobe's transport length,
+        // radius / (1 - anisotropy), which a consumer needs to compare lobes of
+        // different anisotropy.
         result.extinction = radius;
+        result.ior = float3(anisotropy);
         result.kind = k_bsdf_kind_subsurface;
         return result;
     }
