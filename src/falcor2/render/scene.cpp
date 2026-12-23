@@ -54,8 +54,12 @@ static uint64_t next_generation_id()
     return ++id;
 }
 
-static ref<sgl::SlangModule>
-create_settings_module(sgl::Device* device, const SceneConfig& config, SceneCapabilities capabilities)
+static ref<sgl::SlangModule> create_settings_module(
+    sgl::Device* device,
+    const SceneConfig& config,
+    SceneCapabilities capabilities,
+    LSSIntersectionMode lss_intersection_mode
+)
 {
     bool is_lower_left = config.uv_origin == UVOrigin::lower_left;
     std::string source = "import falcor2.render;\n";
@@ -70,6 +74,11 @@ create_settings_module(sgl::Device* device, const SceneConfig& config, SceneCapa
     source += capabilities.has(SceneCapabilityFlags::solid_transmission)
         ? "export static const bool ENABLE_SOLID_TRANSMISSION = true;\n"
         : "export static const bool ENABLE_SOLID_TRANSMISSION = false;\n";
+    // Native LSS ray queries emit SPIR-V that only drivers with the extension accept, so shaders that never meet a
+    // native LSS primitive must not contain them.
+    source += lss_intersection_mode == LSSIntersectionMode::hardware
+        ? "export static const bool ENABLE_HARDWARE_LSS = true;\n"
+        : "export static const bool ENABLE_HARDWARE_LSS = false;\n";
     source += "export struct OpacityEvaluator : IOpacityEvaluator = ";
     source += capabilities.has(SceneCapabilityFlags::opacity_evaluation) ? "MaterialOpacityEvaluator;\n"
                                                                          : "AcceptAllHitsEvaluator;\n";
@@ -94,15 +103,20 @@ Scene::Scene(ref<sgl::Device> device, const SceneConfig& config)
 {
     m_render_module = m_device->load_module("falcor2.render");
     m_materialx_codegen_cache = std::make_unique<mtlx::CodeGenCache>();
-    m_settings_module = create_settings_module(m_device.get(), m_config, SceneCapabilities::all());
+    // The settings module records how the render scene intersects LSS geometry, which is fixed by the device.
+    m_render_scene = ref<RenderScene>(new RenderScene(m_device));
+    m_settings_module = create_settings_module(
+        m_device.get(),
+        m_config,
+        SceneCapabilities::all(),
+        m_render_scene->lss_intersection_mode()
+    );
 
     m_texture_manager.reset(new TextureManager(m_device, m_config.max_mip_count));
 
     m_material_system = ref<MaterialSystem>(new MaterialSystem(this));
     m_light_system = ref<LightSystem>(new LightSystem(this));
     m_emissive_geometry_system = ref<EmissiveGeometrySystem>(new EmissiveGeometrySystem(this));
-
-    m_render_scene = ref<RenderScene>(new RenderScene(m_device));
 
     auto requirements = make_ref<SceneRequirements>();
     requirements->modules = {m_settings_module};
@@ -801,7 +815,12 @@ ref<const SceneRequirements> Scene::resolve_requirements(
 
     auto& settings_module = m_specialized_settings_modules[selected_capabilities.flags];
     if (!settings_module)
-        settings_module = create_settings_module(m_device.get(), m_config, selected_capabilities);
+        settings_module = create_settings_module(
+            m_device.get(),
+            m_config,
+            selected_capabilities,
+            m_render_scene->lss_intersection_mode()
+        );
     auto snapshot = make_ref<SceneRequirements>(*m_requirements);
     snapshot->capabilities = selected_capabilities;
     FALCOR_ASSERT(!snapshot->modules.empty() && snapshot->modules.front() == m_settings_module);

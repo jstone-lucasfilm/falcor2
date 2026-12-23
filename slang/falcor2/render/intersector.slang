@@ -165,7 +165,7 @@ public struct RayQuerySceneIntersector : ISceneIntersector
                 default:
                     continue;
                 }
-            } else if (q.CandidateIsNonOpaqueLss()) {
+            } else if (ENABLE_HARDWARE_LSS && q.CandidateIsNonOpaqueLss()) {
                 float3 hit_pos_os = q.CandidateObjectRayOrigin()
                     + q.CandidateObjectRayDirection() * q.CandidateBuiltinPrimitiveRayT();
                 LSSHitInfo temp_hit = LSSHitInfo(
@@ -207,7 +207,7 @@ public struct RayQuerySceneIntersector : ISceneIntersector
             default:
                 break;
             }
-        } else if (q.CommittedIsLss()) {
+        } else if (ENABLE_HARDWARE_LSS && q.CommittedIsLss()) {
             float3 hit_pos_os = q.CommittedObjectRayOrigin() + q.CommittedObjectRayDirection() * q.CommittedRayT();
             return LSSHitInfo(
                 GeometryInstanceID(q.CommittedInstanceID() + q.CommittedGeometryIndex()),
@@ -276,7 +276,7 @@ public struct RayQuerySceneIntersector : ISceneIntersector
                 default:
                     continue;
                 }
-            } else if (q.CandidateIsNonOpaqueLss()) {
+            } else if (ENABLE_HARDWARE_LSS && q.CandidateIsNonOpaqueLss()) {
                 float3 hit_pos_os = q.CandidateObjectRayOrigin()
                     + q.CandidateObjectRayDirection() * q.CandidateBuiltinPrimitiveRayT();
                 LSSHitInfo temp_hit = LSSHitInfo(
@@ -293,6 +293,7 @@ public struct RayQuerySceneIntersector : ISceneIntersector
             }
         };
         return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT
-            || q.CommittedStatus() == COMMITTED_PROCEDURAL_PRIMITIVE_HIT || q.CommittedIsLss();
+            || q.CommittedStatus() == COMMITTED_PROCEDURAL_PRIMITIVE_HIT
+            || (ENABLE_HARDWARE_LSS && q.CommittedIsLss());
     }
 };

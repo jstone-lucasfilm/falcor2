@@ -11,6 +11,11 @@ implementing render;
 /// Apply texture coordinate corrections for a lower-left UV origin, as specified by SceneConfig.uv_origin.
 public extern static const bool UV_ORIGIN_LOWER_LEFT = false;
 
+/// The scene's LSS geometry is built from native acceleration structure primitives, which ray queries must test for.
+/// False where the device lacks them and the scene intersects LSS geometry procedurally. The native queries are then
+/// left out of the shader, because their SPIR-V extension is one that such a device rejects.
+public extern static const bool ENABLE_HARDWARE_LSS = true;
+
 // Scene capabilities
 // Supplied by scene settings from resolved requirements. Consumers must use the scene capability policy.
 
