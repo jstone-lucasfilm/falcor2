@@ -131,10 +131,10 @@ def _reference_reflectance(
     return out / paths
 
 
-def _slab_scene(device: spy.Device) -> f2.Scene:
+def _slab_scene(device: spy.Device, depth: float = DEPTH) -> f2.Scene:
     scene = f2.Scene.create(device)
     material = scene.create_material(f2.StandardMaterial)
-    h, d = HALF_WIDTH, DEPTH
+    h, d = HALF_WIDTH, depth
     corners = np.array(
         [[x, y, z] for z in (0.0, -d) for y in (-h, h) for x in (-h, h)], dtype=np.float32
     )
@@ -279,3 +279,33 @@ def test_entry_total_internal_reflection_matches_the_reference(
     measured = _device_reflectance(device, 0.4, ior=1.2)
     expected = _reference_reflectance(0.4, ior=1.2)
     assert measured == pytest.approx(expected, rel=0.03, abs=0.004)
+
+
+@pytest.mark.parametrize("device_type", helpers.DEFAULT_DEVICE_TYPES)
+@pytest.mark.parametrize("precise", [False, True])
+def test_a_walk_stays_in_a_part_thinner_than_the_standard_step(
+    device_type: spy.DeviceType, device: spy.Device, precise: bool
+) -> None:
+    # The standard step is at least 4.6e-5 units, so it starts the walk beyond the far
+    # face of a thinner sheet, where it is lost. The least step that clears the entry
+    # keeps the walk inside, and nearly every one then leaves through a face.
+    scene = _slab_scene(device, depth=2e-5)
+    helper = SceneShaderHelper(device)
+    module, _ = helper.prepare(scene, spy.Module.load_from_file(device, "render/test_subsurface_walk.slang"))
+    walk = (
+        module.subsurface_walk_leaves.as_func()
+        .constants({"ENABLE_PRECISE_RAY_OFFSETS": precise})
+        .type_conformances(scene.requirements.type_conformances)
+        .write(helper.bind_scene)
+        .return_type(spy.Tensor)
+    )
+    thread_ids = spy.Tensor.from_numpy(device, np.arange(1 << 14, dtype=np.uint32))
+    leaves = walk(
+        thread_ids,
+        spy.float3(0.1, 0.2, 1.0),
+        spy.float3(0.0, 0.0, -1.0),
+        spy.float3(0.9),
+        spy.float3(1e-5),
+    ).to_numpy()
+    share = float(np.asarray(leaves).mean())
+    assert share > 0.9 if precise else share == 0.0

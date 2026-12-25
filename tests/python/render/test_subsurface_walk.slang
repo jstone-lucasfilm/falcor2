@@ -37,6 +37,25 @@ public float3 subsurface_reflection(
     return dot(si.normal_ws, normal_ws) > 0.5 ? exit.weight : float3(0.0);
 }
 
+/// 1 if a walk that enters where a ray from ``origin_ws`` along ``dir_ws`` first meets the
+/// scene leaves it again, and 0 if it does not. The entry is a traced hit, so it carries its ``ray_offset``.
+public float subsurface_walk_leaves(uint thread_id, float3 origin_ws, float3 dir_ws, float3 albedo, float3 radius)
+{
+    UniformSampleGenerator sg = UniformSampleGenerator(thread_id);
+    SubsurfaceParameters params = {};
+    params.albedo = albedo;
+    params.radius = radius;
+
+    RayQuerySceneIntersector intersector = RayQuerySceneIntersector();
+    const SurfaceInteraction si
+        = g_scene.make_surface_interaction(intersector.intersect(Ray(origin_ws, dir_ws)), -dir_ws);
+    const float3 normal = si.front_normal_ws();
+    const float3 dir = Frame(-normal).to_global(square_to_cosine_hemisphere_polar(next_float2(sg)));
+    const SubsurfaceExit exit
+        = trace_subsurface_walk(intersector, si.position_ws, normal, dir, params, sg, si.ray_offset);
+    return exit.valid ? 1.0 : 0.0;
+}
+
 /// Chiang's inversion, for the host side to check against its own transcription.
 public float3 single_scatter_albedo(float3 albedo)
 {

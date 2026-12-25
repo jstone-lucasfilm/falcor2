@@ -161,13 +161,18 @@ public static const float SUBSURFACE_ROULETTE_THRESHOLD = 0.2;
 /// @param dir_ws Sampled direction into the surface (``dot(dir_ws, normal_ws) < 0``).
 /// @param params The lobe's parameters.
 /// @param sg Sample generator.
+/// @param ray_offset The entry hit's ``SurfaceInteraction.ray_offset``. Where it is given, the
+///     walk leaves a surface by the least step that clears it; zero takes the standard step,
+///     which passes over a gap or a part thinner than itself.
 public SubsurfaceExit trace_subsurface_walk<I : ISceneIntersector, S : ISampleGenerator>(
     I intersector,
     const float3 position_ws,
     const float3 normal_ws,
     float3 dir_ws,
     const SubsurfaceParameters params,
-    inout S sg
+    inout S sg,
+    const Conditional<float, ENABLE_PRECISE_RAY_OFFSETS> ray_offset
+    = Conditional<float, ENABLE_PRECISE_RAY_OFFSETS>(0.0)
 )
 {
     SubsurfaceExit result = {};
@@ -186,7 +191,7 @@ public SubsurfaceExit trace_subsurface_walk<I : ISceneIntersector, S : ISampleGe
     // its trace bias: at a radius of a few times the offset, an offset taken as
     // a fresh start would begin the walk measurably deep.
     float3 position = position_ws;
-    float3 trace_origin = offset_ray_origin(position_ws, -normal_ws);
+    float3 trace_origin = offset_surface_ray_origin(position_ws, -normal_ws, ray_offset);
     bool first_segment = true;
 
     for (uint step = 0; step < SUBSURFACE_MAX_STEPS; ++step) {
@@ -211,7 +216,7 @@ public SubsurfaceExit trace_subsurface_walk<I : ISceneIntersector, S : ISampleGe
             if (first_segment && params.ior > 1.0 && cos_exit * cos_exit < 1.0 - 1.0 / (params.ior * params.ior)) {
                 const float3 inward = dot(si.normal_ws, dir_ws) > 0.0 ? -si.normal_ws : si.normal_ws;
                 position = si.position_ws;
-                trace_origin = offset_ray_origin(si.position_ws, inward);
+                trace_origin = offset_surface_ray_origin(si.position_ws, inward, si.ray_offset);
                 dir_ws = cosine_direction(inward, next_float2(sg));
                 first_segment = true;
                 continue;
