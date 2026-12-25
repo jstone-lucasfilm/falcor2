@@ -118,8 +118,8 @@ __generic<T : ITexelElement = float4, uint FlagsAsUint = 0x3 /*TextureHandleFlag
         Texture2D<T> texture = DescriptorHandle<Texture2D<T>>(uint64_t(resolved_handle.texture_index));
         SamplerState sampler;
 #else
-        Texture2D<T> texture = DescriptorHandle<Texture2D<T>>(uint2(resolved_handle.texture_index, 0));
-        SamplerState sampler = DescriptorHandle<SamplerState>(uint2(resolved_handle.sampler_index, 0));
+        Texture2D<T> texture = nonuniform(DescriptorHandle<Texture2D<T>>(uint2(resolved_handle.texture_index, 0)));
+        SamplerState sampler = nonuniform(DescriptorHandle<SamplerState>(uint2(resolved_handle.sampler_index, 0)));
 #endif
         return lod_sampler.sample(texture, sampler, uv);
     }
@@ -133,8 +133,8 @@ __generic<T : ITexelElement = float4, uint FlagsAsUint = 0x3 /*TextureHandleFlag
         Texture3D<T> texture = DescriptorHandle<Texture3D<T>>(uint64_t(texture_index));
         SamplerState sampler;
 #else
-        Texture3D<T> texture = DescriptorHandle<Texture3D<T>>(uint2(texture_index, 0));
-        SamplerState sampler = DescriptorHandle<SamplerState>(uint2(sampler_index, 0));
+        Texture3D<T> texture = nonuniform(DescriptorHandle<Texture3D<T>>(uint2(texture_index, 0)));
+        SamplerState sampler = nonuniform(DescriptorHandle<SamplerState>(uint2(sampler_index, 0)));
 #endif
         return lod_sampler.sample(texture, sampler, uvw);
     }
@@ -146,7 +146,7 @@ __generic<T : ITexelElement = float4, uint FlagsAsUint = 0x3 /*TextureHandleFlag
 #ifdef __TARGET_CUDA__
         Texture2D<T> texture = DescriptorHandle<Texture2D<T>>(uint64_t(texture_index));
 #else
-        Texture2D<T> texture = DescriptorHandle<Texture2D<T>>(uint2(texture_index, 0));
+        Texture2D<T> texture = nonuniform(DescriptorHandle<Texture2D<T>>(uint2(texture_index, 0)));
 #endif
         return texture.Load(int3(coord, miplevel));
     }
@@ -158,7 +158,7 @@ __generic<T : ITexelElement = float4, uint FlagsAsUint = 0x3 /*TextureHandleFlag
 #ifdef __TARGET_CUDA__
         Texture3D<T> texture = DescriptorHandle<Texture3D<T>>(uint64_t(texture_index));
 #else
-        Texture3D<T> texture = DescriptorHandle<Texture3D<T>>(uint2(texture_index, 0));
+        Texture3D<T> texture = nonuniform(DescriptorHandle<Texture3D<T>>(uint2(texture_index, 0)));
 #endif
         return texture.Load(int4(coord, miplevel));
     }
@@ -190,7 +190,7 @@ __generic<T : ITexelElement = float4, uint FlagsAsUint = 0x3 /*TextureHandleFlag
 #ifdef __TARGET_CUDA__
         Texture2D<T> texture = DescriptorHandle<Texture2D<T>>(uint64_t(texture_index));
 #else
-        Texture2D<T> texture = DescriptorHandle<Texture2D<T>>(uint2(texture_index, 0));
+        Texture2D<T> texture = nonuniform(DescriptorHandle<Texture2D<T>>(uint2(texture_index, 0)));
 #endif
         texture.GetDimensions(miplevel, width, height, mip_levels);
         return true;
@@ -208,7 +208,7 @@ __generic<T : ITexelElement = float4, uint FlagsAsUint = 0x3 /*TextureHandleFlag
 #ifdef __TARGET_CUDA__
         Texture3D<T> texture = DescriptorHandle<Texture3D<T>>(uint64_t(texture_index));
 #else
-        Texture3D<T> texture = DescriptorHandle<Texture3D<T>>(uint2(texture_index, 0));
+        Texture3D<T> texture = nonuniform(DescriptorHandle<Texture3D<T>>(uint2(texture_index, 0)));
 #endif
 
         texture.GetDimensions(width, height, depth);
@@ -223,7 +223,8 @@ __generic<T : ITexelElement = float4, uint FlagsAsUint = 0x3 /*TextureHandleFlag
 #ifdef __TARGET_CUDA__
             Texture2D<uint> indirection_texture = DescriptorHandle<Texture2D<uint>>(uint64_t(texture_index));
 #else
-            Texture2D<uint> indirection_texture = DescriptorHandle<Texture2D<uint>>(uint2(texture_index, 0));
+            Texture2D<uint> indirection_texture
+                = nonuniform(DescriptorHandle<Texture2D<uint>>(uint2(texture_index, 0)));
 #endif
             int2 dim;
             indirection_texture.GetDimensions(dim.x, dim.y);
