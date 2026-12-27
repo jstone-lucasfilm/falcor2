@@ -12,8 +12,8 @@ test pins the device walk to the model rather than to a fit tolerance; the
 fit's own accuracy is checked separately against its published tolerance.
 
 Under a forward-scattering phase function the inversion is scaled by
-Wrenninge's anisotropy-aware fit (Pixar Technical Memo 17-07, section 6, as
-the production integrator evaluates it), so the slab still reflects
+Wrenninge's anisotropy-aware fit (Pixar Technical Memo 17-07, section 6),
+so the slab still reflects
 the authored colour; at zero anisotropy it is Chiang's fit exactly.
 """
 

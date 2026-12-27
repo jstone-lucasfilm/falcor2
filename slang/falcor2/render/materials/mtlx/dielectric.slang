@@ -193,6 +193,16 @@ public struct MxCompensatedDielectricBSDF<
         return saturate(float3(1.0) - layer_transmission);
     }
 
+    /// The share of samples this lobe draws beside others, relative to its full share.
+    /// Less than one only for a lobe that only refracts, met from the denser side: past
+    /// the critical angle its microfacets reflect everything, and a sample of it is lost.
+    public float refraction_sample_share(const float3 wi)
+    {
+        if (dorefl() || !dorefr() || fresnel.refraction_eta() >= 1.0)
+            return 1.0;
+        return refracted_sample_share(make_ggx_dist(roughness_xy), fresnel, wi);
+    }
+
     // The reflection lobe's directional albedo over a fixed Hammersley set of
     // its own bounded-VNDF samples: each sample weight is f * cos / pdf by
     // construction (eval returns weight * pdf), so their mean is the albedo,

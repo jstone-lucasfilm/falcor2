@@ -7,6 +7,12 @@ namespace mtlx {
 
 namespace flat {
 
+/// Whether a layer over a refracting base is met from behind (``ENABLE_BACK_FACE_LAYER_ORDER``).
+public bool layer_met_from_behind(const bool front_facing)
+{
+    return ENABLE_BACK_FACE_LAYER_ORDER && !front_facing;
+}
+
 public float balance_probability(float3 albedo_a, float3 albedo_b)
 {
     return mtlx::balance_probability(albedo_a, albedo_b);
@@ -45,6 +51,9 @@ public enum LayerPassThroughTransmissionMode : int {
 public struct BsdfSummary
 {
     public float3 albedo = float3(0.0);
+    // The albedo as branch probabilities weigh it. Only sampling reads it, and it departs
+    // from the albedo where a lobe's samples would be lost (refraction_sample_share).
+    public float3 sample_weight = float3(0.0);
     public float3 opacity = float3(0.0);
     public float3 reflection = float3(0.0);
     public float3 transmission = float3(0.0);
@@ -87,6 +96,7 @@ public BsdfSummary summarize_bsdf<TBsdf : IBSDF>(
     float3 graph_transmission = min(compatibility_albedo.material_instance_transmission, sample_albedo);
     float3 graph_reflection = sample_albedo - graph_transmission;
     result.albedo = bsdf_weight * sample_albedo;
+    result.sample_weight = result.albedo;
     result.opacity = saturate(bsdf_weight * saturate(float3(1.0) - filter_o_transmission));
 
     // Rebuild material-instance AlbedoContributions from BSDL sample albedo and graph-aware

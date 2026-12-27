@@ -25,8 +25,7 @@ implementing render;
 ///   anisotropy.
 /// * A path leaves the mesh wherever it next meets the surface, through a
 ///   diffuse exit lobe, except that the entry segment alone may be turned back
-///   by total internal reflection at the interface's relative index, as the
-///   production integrator applies it (the first segment only).
+///   by total internal reflection at the interface's relative index.
 ///
 /// [Chiang2016] Chiang, M. J.-Y., Kutz, P., and Burley, B. "Practical and
 /// controllable subsurface scattering for production path tracing." ACM
@@ -72,7 +71,7 @@ public float3 subsurface_single_scatter_albedo(const float3 albedo)
 
 /// The single-scatter albedo of Wrenninge's anisotropy-aware fit, for a
 /// Henyey-Greenstein medium of anisotropy ``g`` in [0, 1] (section 6 of
-/// [Wrenninge2017], as the production integrator evaluates it).
+/// [Wrenninge2017]).
 public float3 subsurface_wrenninge_albedo(const float3 albedo, const float g)
 {
     const float g2 = g * g;
@@ -146,7 +145,7 @@ public struct SubsurfaceExit
     public bool valid = false;
 }
 
-/// Constants of the walk, as the production integrator sets them.
+/// The most steps a walk takes, and the weight below which it plays Russian roulette.
 public static const uint SUBSURFACE_MAX_STEPS = 256;
 public static const float SUBSURFACE_ROULETTE_THRESHOLD = 0.2;
 
@@ -187,9 +186,9 @@ public SubsurfaceExit trace_subsurface_walk<I : ISceneIntersector, S : ISampleGe
     // only while the walk sits on a surface (the entry, or a total internal
     // reflection), where the traced ray is offset off the surface to avoid
     // hitting it again. Distances are measured from the position, so the offset
-    // counts as distance already travelled, as the production integrator counts
-    // its trace bias: at a radius of a few times the offset, an offset taken as
-    // a fresh start would begin the walk measurably deep.
+    // counts as distance already travelled: at a radius of a few times the
+    // offset, an offset taken as a fresh start would begin the walk measurably
+    // deep.
     float3 position = position_ws;
     float3 trace_origin = offset_surface_ray_origin(position_ws, -normal_ws, ray_offset);
     bool first_segment = true;
@@ -211,7 +210,7 @@ public SubsurfaceExit trace_subsurface_walk<I : ISceneIntersector, S : ISampleGe
             // The segment reaches the surface before scattering.
             throughput *= sampler.eval_surface_weight(throughput, hit_distance);
             // The entry segment may be reflected back in by total internal
-            // reflection (the production integrator tests the first segment only).
+            // reflection. Later segments are not tested.
             const float cos_exit = abs(dot(dir_ws, si.normal_ws));
             if (first_segment && params.ior > 1.0 && cos_exit * cos_exit < 1.0 - 1.0 / (params.ior * params.ior)) {
                 const float3 inward = dot(si.normal_ws, dir_ws) > 0.0 ? -si.normal_ws : si.normal_ws;

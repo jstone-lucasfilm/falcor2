@@ -244,6 +244,29 @@ MxFlatCombinerMode bsdf_mix_mode(CombinerMode mode)
     FALCOR_UNREACHABLE();
 }
 
+/// Whether a lobe refracts light out through the material.
+/// A diffuse transmission does not: it marks a thin sheet, which has no inside to leave.
+bool refracts_through_material(const ClassifiedLayering::BsdfDesc& bsdf)
+{
+    return bsdf.through_material_transmissive && bsdf.kind != BsdfKind::translucent;
+}
+
+/// Whether a closure holds such a lobe, at any weight.
+bool refracts_through_material(const ClassifiedLayering& layering, ClosureRef ref)
+{
+    if (ref.is_none())
+        return false;
+    if (ref.is_bsdf())
+        return refracts_through_material(layering.bsdfs[ref.bsdf_index()]);
+    return std::ranges::any_of(
+        layering.combiners[ref.combiner_index()].children,
+        [&](ClosureRef child)
+        {
+            return refracts_through_material(layering, child);
+        }
+    );
+}
+
 MxFlatRootDesc make_bsdf_mix_root_desc(const ClassifiedLayering& layering)
 {
     MxFlatRootDesc result;
@@ -260,7 +283,8 @@ MxFlatRootDesc make_bsdf_mix_root_desc(const ClassifiedLayering& layering)
              bsdf_mix_layer_pass_through_transmission_mode(bsdf),
              is_scatter_mode_bsdf(bsdf),
              bsdf.through_material_transmissive,
-             extra_rows[i]}
+             extra_rows[i],
+             refracts_through_material(bsdf)}
         );
     }
     result.combiners.reserve(layering.combiners.size());
@@ -275,17 +299,19 @@ MxFlatRootDesc make_bsdf_mix_root_desc(const ClassifiedLayering& layering)
         } else {
             flat.branch0_ref = combiner.children[0];
             flat.branch1_ref = combiner.children[1];
+            flat.base_refracts = combiner.mode == CombinerMode::layer
+                && refracts_through_material(layering, combiner.children[1]);
         }
         result.combiners.push_back(flat);
     }
     return result;
 }
 
-std::string build_bsdf_mix_root_value(const ClassifiedLayering& layering)
+std::string build_bsdf_mix_root_value(const ClassifiedLayering& layering, const MxFlatRootDesc& root)
 {
     std::string output = "            let root_bsdf = mtlx_ns::RootBSDF(\n";
     std::vector<std::string> args;
-    args.reserve(layering.bsdfs.size() + 6);
+    args.reserve(layering.bsdfs.size() + 7);
     for (std::size_t i = 0; i < layering.bsdfs.size(); ++i)
         args.push_back(fmt::format("stack.bsdf{}", i));
     args.push_back("stack.bsdf_weights");
@@ -296,6 +322,8 @@ std::string build_bsdf_mix_root_value(const ClassifiedLayering& layering)
         args.push_back("stack.mix_values");
     }
     args.push_back("result.shading_frame_ws.to_local(si.wi_ws)");
+    if (root_reads_face(root))
+        args.push_back("si.front_facing");
     for (std::size_t i = 0; i < args.size(); ++i)
         output += "                " + args[i] + (i + 1 < args.size() ? ",\n" : "\n");
     output += "            );\n";
@@ -564,7 +592,7 @@ public:
                 .aliases_name = "MxAliases_$HASH",
                 .aliases = {{"RootBSDF", "MxFlatRootBSDF_$HASH"}},
                 .lobe_flags = lobes.empty() ? "BSDFFlags::all" : lobes,
-                .root_value_lines = build_bsdf_mix_root_value(m_layering),
+                .root_value_lines = build_bsdf_mix_root_value(m_layering, m_root),
                 .root_value = "root_bsdf",
                 .collect_properties_method = collect_properties_method(m_layering),
                 .collect_extra_bsdf_properties_method = collect_extra_properties_method(m_layering),

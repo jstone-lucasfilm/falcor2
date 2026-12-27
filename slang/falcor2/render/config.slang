@@ -42,5 +42,20 @@ public extern static const MaterialSampleWeightPolicy MATERIAL_SAMPLE_WEIGHT_POL
 /// Renderers can specialize this constant to enable conservative triangle ray offsets.
 public extern static const bool ENABLE_PRECISE_RAY_OFFSETS = false;
 
+/// Whether a MaterialX layer over a refracting base takes its closures in the order
+/// a ray from behind meets them: the base first, then the top.
+///
+/// The specification's layer scales the base by the top's transmittance on either
+/// face. Light leaving through a coated glass is then dimmed by the coat on its way
+/// out, although it met the glass first. Specialized true, a hit on the back face
+/// takes the base at its full weight, and scales the top by the base's transmittance.
+/// A layer over a diffuse transmission, such as a coated cloth, keeps the
+/// specification's order.
+///
+/// It is not energy conserving. The base transmits all that it does not reflect, and
+/// the top then reflects a share of the same light, so a renderer opts in.
+/// ``bsdf_mix`` layering reads it, and ``closure_tree`` does not.
+public extern static const bool ENABLE_BACK_FACE_LAYER_ORDER = false;
+
 /// Caller opt-in for hardware triangle backface culling on eligible instances.
 public extern static const bool ENABLE_TRIANGLE_BACKFACE_CULLING = false;

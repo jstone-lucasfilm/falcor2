@@ -173,10 +173,55 @@ public float material_eval_opacity_simple(IMaterial material, float2 uv, float3 
     return material_eval_opacity(material, setup_surface_interaction(uv, wi));
 }
 
-public ExtraBsdfProperties
+/// The leading rows of ``ExtraBsdfProperties``, for returning to the host.
+/// The full report is larger than the 2048 bytes D3D12 allows a structured buffer element.
+/// ``bsdf_count`` is the material's own count, so a caller can tell when rows were left out.
+public struct ExtraBsdfPropertiesReadback
+{
+    public static const int max_bsdf_count = 16;
+
+    public float3 bsdf_N[max_bsdf_count] = {};
+    public float3 bsdf_T[max_bsdf_count] = {};
+    public float3 bsdf_B[max_bsdf_count] = {};
+    public float3 bsdf_albedo[max_bsdf_count] = {};
+    public float3 bsdf_weight[max_bsdf_count] = {};
+    public float2 bsdf_roughness[max_bsdf_count] = {};
+    public float3 bsdf_scratch[max_bsdf_count] = {};
+    public float3 bsdf_extinction[max_bsdf_count] = {};
+    public float3 bsdf_ior[max_bsdf_count] = {};
+    public float3 bsdf_transmission[max_bsdf_count] = {};
+    public float bsdf_kind[max_bsdf_count] = {};
+    public float bsdf_index[max_bsdf_count] = {};
+
+    public uint bsdf_count = 0;
+
+    public __init() { }
+    public __init(ExtraBsdfProperties properties)
+    {
+        bsdf_count = properties.bsdf_count;
+        for (int i = 0; i < max_bsdf_count; ++i) {
+            bsdf_N[i] = properties.bsdf_N[i];
+            bsdf_T[i] = properties.bsdf_T[i];
+            bsdf_B[i] = properties.bsdf_B[i];
+            bsdf_albedo[i] = properties.bsdf_albedo[i];
+            bsdf_weight[i] = properties.bsdf_weight[i];
+            bsdf_roughness[i] = properties.bsdf_roughness[i];
+            bsdf_scratch[i] = properties.bsdf_scratch[i];
+            bsdf_extinction[i] = properties.bsdf_extinction[i];
+            bsdf_ior[i] = properties.bsdf_ior[i];
+            bsdf_transmission[i] = properties.bsdf_transmission[i];
+            bsdf_kind[i] = properties.bsdf_kind[i];
+            bsdf_index[i] = properties.bsdf_index[i];
+        }
+    }
+}
+
+public ExtraBsdfPropertiesReadback
 material_collect_extra_bsdf_properties_simple(IMaterial material, float2 uv, float3 wi, float3 wo)
 {
-    return material_collect_extra_bsdf_properties(material, setup_surface_interaction(uv, wi), wo);
+    return ExtraBsdfPropertiesReadback(
+        material_collect_extra_bsdf_properties(material, setup_surface_interaction(uv, wi), wo)
+    );
 }
 
 public uint material_get_lobe_types_simple<SampleGenerator : ISampleGenerator>(IMaterial material, float2 uv, float3 wi)
@@ -239,12 +284,14 @@ public MaterialProperties material_collect_properties_system(uint32_t material_i
     return material_collect_properties(material, setup_surface_interaction(uv, wi));
 }
 
-public ExtraBsdfProperties
+public ExtraBsdfPropertiesReadback
 material_collect_extra_bsdf_properties_system(uint32_t material_id, float2 uv, float3 wi, float3 wo)
 {
     // material_id must be within buffer boundaries
     let material = g_scene.get_material(MaterialID(material_id));
-    return material_collect_extra_bsdf_properties(material, setup_surface_interaction(uv, wi), wo);
+    return ExtraBsdfPropertiesReadback(
+        material_collect_extra_bsdf_properties(material, setup_surface_interaction(uv, wi), wo)
+    );
 }
 
 public uint

@@ -236,6 +236,16 @@ public struct MxCompensatedGeneralizedSchlickBSDF<
         return dot(reflection_albedo_estimate(wi), float3(1.0 / 3.0));
     }
 
+    /// The share of samples this lobe draws beside others, relative to its full share.
+    /// Less than one only for a lobe that only refracts, met from the denser side: past
+    /// the critical angle its microfacets reflect everything, and a sample of it is lost.
+    public float refraction_sample_share(const float3 wi)
+    {
+        if (dorefl() || !dorefr() || fresnel.refraction_eta() >= 1.0)
+            return 1.0;
+        return refracted_sample_share(make_ggx_dist(roughness_xy), fresnel, wi);
+    }
+
     private float3 reflection_albedo_estimate(const float3 wi)
     {
         const float3 wi_up = float3(wi.x, wi.y, abs(wi.z));

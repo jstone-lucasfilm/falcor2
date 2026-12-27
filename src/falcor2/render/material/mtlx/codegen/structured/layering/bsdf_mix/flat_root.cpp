@@ -179,6 +179,11 @@ std::string ref_albedo(ClosureRef ref)
     return ref_value(ref, "albedo");
 }
 
+std::string ref_sample_weight(ClosureRef ref)
+{
+    return ref_value(ref, "sample_weight");
+}
+
 std::string ref_opacity(ClosureRef ref)
 {
     return ref_value(ref, "opacity");
@@ -192,6 +197,29 @@ std::string ref_reflection(ClosureRef ref)
 std::string ref_transmission(ClosureRef ref)
 {
     return ref_value(ref, "transmission");
+}
+
+/// Whether a refracting lobe of this closure has weight at the shading point.
+std::string ref_refracts(const MxFlatRootDesc& desc, ClosureRef ref)
+{
+    const int index = ref_index(ref);
+    if (!is_bsdf_ref(ref))
+        return "combiner_refracts[" + std::to_string(index) + "]";
+    return desc.bsdfs[size_t(index)].refracts_through_material ? "(mx_hmax(" + bsdf_weight_field(index) + ") > 0.0)"
+                                                               : "false";
+}
+
+/// The same for a combiner, whose weights can leave a lobe of its branches out.
+std::string combiner_refracts_expr(const MxFlatRootDesc& desc, const MxFlatCombinerDesc& combiner)
+{
+    const int i = combiner.index;
+    std::string branch0 = ref_refracts(desc, combiner.branch0_ref);
+    std::string branch1 = ref_refracts(desc, combiner.branch1_ref);
+    if (combiner.mode == MxFlatCombinerMode::mix) {
+        branch0 = "(" + branch0 + " && mx_hmax(" + combiner_inverse_mix_local(i) + ") > 0.0)";
+        branch1 = "(" + branch1 + " && mx_hmax(" + combiner_mix_local(i) + ") > 0.0)";
+    }
+    return combiner_active_local(i) + " > 0.0 && (" + branch0 + " || " + branch1 + ")";
 }
 
 std::string ref_roughness(ClosureRef ref)
@@ -611,6 +639,17 @@ void emit_sample(SlangEmitter& e)
 
 } // namespace
 
+bool root_reads_face(const MxFlatRootDesc& desc)
+{
+    return std::ranges::any_of(
+        desc.combiners,
+        [](const MxFlatCombinerDesc& combiner)
+        {
+            return combiner.mode == MxFlatCombinerMode::layer && combiner.base_refracts;
+        }
+    );
+}
+
 std::string emit_bsdf_mix_root(const MxFlatRootDesc& desc)
 {
     FALCOR_CHECK(!desc.type_name.empty(), "Mtlx bsdf_mix root type name cannot be empty.");
@@ -655,6 +694,9 @@ std::string emit_bsdf_mix_root(const MxFlatRootDesc& desc)
         append_param("const float3 mix_values_[" + std::to_string(combiner_count) + "]");
     }
     append_param("float3 wi");
+    const bool reads_face = root_reads_face(desc);
+    if (reads_face)
+        append_param("bool front_facing");
     constructor += ")";
     e.begin(constructor);
 
@@ -695,6 +737,11 @@ std::string emit_bsdf_mix_root(const MxFlatRootDesc& desc)
             "bsdf_summaries[" + std::to_string(i) + "] = flat::summarize_bsdf(" + bsdf.field_name + ", "
             + bsdf_weight_field(bsdf_index) + ", " + local_wi + ", " + compatibility_albedo + ")"
         );
+        if (bsdf.uses_transmission_tint_predicate)
+            e.line(
+                "bsdf_summaries[" + std::to_string(i) + "].sample_weight *= " + bsdf.field_name
+                + ".refraction_sample_share(" + local_wi + ")"
+            );
     }
     e.end();
 
@@ -708,6 +755,7 @@ std::string emit_bsdf_mix_root(const MxFlatRootDesc& desc)
         e.line("float3 branch0_closure_weight[" + std::to_string(combiner_count) + "] = {}");
         e.line("float3 branch1_closure_weight[" + std::to_string(combiner_count) + "] = {}");
         e.line("float3 combiner_albedo[" + std::to_string(combiner_count) + "] = {}");
+        e.line("float3 combiner_sample_weight[" + std::to_string(combiner_count) + "] = {}");
         e.line("float3 combiner_opacity[" + std::to_string(combiner_count) + "] = {}");
         e.line("float3 combiner_reflection[" + std::to_string(combiner_count) + "] = {}");
         e.line("float3 combiner_transmission[" + std::to_string(combiner_count) + "] = {}");
@@ -728,27 +776,47 @@ std::string emit_bsdf_mix_root(const MxFlatRootDesc& desc)
 
         e.comment("Reduce closure tree into combiner summaries and branch closure weights.");
         e.begin();
+        if (reads_face) {
+            e.line("const bool from_behind = flat::layer_met_from_behind(front_facing)");
+            e.line("bool combiner_refracts[" + std::to_string(combiner_count) + "] = {}");
+        }
     }
     for (const MxFlatCombinerDesc& combiner : desc.combiners) {
         const int i = combiner.index;
 
+        if (reads_face)
+            e.line("combiner_refracts[" + std::to_string(i) + "] = " + combiner_refracts_expr(desc, combiner));
         if (combiner.mode == MxFlatCombinerMode::layer) {
-            e.line(
-                "float3 base_scale_" + std::to_string(i) + " = saturate(float3(1.0) - "
-                + ref_opacity(combiner.branch0_ref) + ")"
-            );
-            e.line(combiner_branch0_sample_albedo_local(i) + " = " + ref_albedo(combiner.branch0_ref));
+            const std::string base_scale
+                = "saturate(float3(1.0) - " + ref_opacity(combiner.branch0_ref) + ")";
+            // The top's own scale, which only a layer met from behind has.
+            std::string top_scale;
+            if (combiner.base_refracts) {
+                top_scale = "top_scale_" + std::to_string(i) + " * ";
+                const std::string base_first = "base_first_" + std::to_string(i);
+                e.line("const bool " + base_first + " = from_behind && " + ref_refracts(desc, combiner.branch1_ref));
+                e.line(
+                    "float3 base_scale_" + std::to_string(i) + " = " + base_first + " ? float3(1.0) : " + base_scale
+                );
+                e.line(
+                    "float3 top_scale_" + std::to_string(i) + " = " + base_first + " ? saturate(float3(1.0) - "
+                    + ref_opacity(combiner.branch1_ref) + ") : float3(1.0)"
+                );
+            } else {
+                e.line("float3 base_scale_" + std::to_string(i) + " = " + base_scale);
+            }
+            e.line(combiner_branch0_sample_albedo_local(i) + " = " + top_scale + ref_sample_weight(combiner.branch0_ref));
             e.line(
                 combiner_branch1_sample_albedo_local(i) + " = base_scale_" + std::to_string(i) + " * "
-                + ref_albedo(combiner.branch1_ref)
+                + ref_sample_weight(combiner.branch1_ref)
             );
-            e.line(combiner_branch0_closure_weight_local(i) + " = " + combiner_weight_local(i));
+            e.line(combiner_branch0_closure_weight_local(i) + " = " + top_scale + combiner_weight_local(i));
             e.line(
                 combiner_branch1_closure_weight_local(i) + " = " + combiner_weight_local(i) + " * base_scale_"
                 + std::to_string(i)
             );
             e.line(
-                combiner_summary_local(i, "albedo") + " = " + combiner_weight_local(i) + " * ("
+                combiner_summary_local(i, "albedo") + " = " + combiner_weight_local(i) + " * (" + top_scale
                 + ref_albedo(combiner.branch0_ref) + " + base_scale_" + std::to_string(i) + " * "
                 + ref_albedo(combiner.branch1_ref) + ")"
             );
@@ -756,14 +824,14 @@ std::string emit_bsdf_mix_root(const MxFlatRootDesc& desc)
             // product, o_top + (1 - o_top) o_base, so a nested top's own lobes
             // keep occluding what lies beneath the outer layer (see
             // MxLayerBSDF::layer_opacity). The base branch's opacity alone
-            // dropped the top's.
+            // dropped the top's. The product is the same in either order.
             e.line(
-                combiner_summary_local(i, "opacity") + " = saturate(" + combiner_weight_local(i) + " * ("
+                combiner_summary_local(i, "opacity") + " = saturate(" + combiner_weight_local(i) + " * (" + top_scale
                 + ref_opacity(combiner.branch0_ref) + " + base_scale_" + std::to_string(i) + " * "
                 + ref_opacity(combiner.branch1_ref) + "))"
             );
             e.line(
-                combiner_summary_local(i, "reflection") + " = " + combiner_weight_local(i) + " * ("
+                combiner_summary_local(i, "reflection") + " = " + combiner_weight_local(i) + " * (" + top_scale
                 + ref_reflection(combiner.branch0_ref) + " + base_scale_" + std::to_string(i) + " * "
                 + ref_reflection(combiner.branch1_ref) + ")"
             );
@@ -783,11 +851,11 @@ std::string emit_bsdf_mix_root(const MxFlatRootDesc& desc)
         } else if (combiner.mode == MxFlatCombinerMode::mix) {
             e.line(
                 combiner_branch0_sample_albedo_local(i) + " = " + combiner_inverse_mix_local(i) + " * "
-                + ref_albedo(combiner.branch0_ref)
+                + ref_sample_weight(combiner.branch0_ref)
             );
             e.line(
                 combiner_branch1_sample_albedo_local(i) + " = " + combiner_mix_local(i) + " * "
-                + ref_albedo(combiner.branch1_ref)
+                + ref_sample_weight(combiner.branch1_ref)
             );
             e.line(
                 combiner_branch0_closure_weight_local(i) + " = " + combiner_weight_local(i) + " * "
@@ -823,7 +891,8 @@ std::string emit_bsdf_mix_root(const MxFlatRootDesc& desc)
             );
             e.line(
                 "float mix_branch1_p_" + std::to_string(i) + " = flat::balance_probability("
-                + combiner_branch1_sample_albedo_local(i) + ", " + combiner_branch0_sample_albedo_local(i) + ")"
+                + combiner_mix_local(i) + " * " + ref_albedo(combiner.branch1_ref) + ", "
+                + combiner_inverse_mix_local(i) + " * " + ref_albedo(combiner.branch0_ref) + ")"
             );
             e.line(
                 combiner_summary_local(i, "roughness") + " = "
@@ -839,8 +908,8 @@ std::string emit_bsdf_mix_root(const MxFlatRootDesc& desc)
                 + " * " + ref_ior(combiner.branch1_ref) + ")"
             );
         } else {
-            e.line(combiner_branch0_sample_albedo_local(i) + " = " + ref_albedo(combiner.branch0_ref));
-            e.line(combiner_branch1_sample_albedo_local(i) + " = " + ref_albedo(combiner.branch1_ref));
+            e.line(combiner_branch0_sample_albedo_local(i) + " = " + ref_sample_weight(combiner.branch0_ref));
+            e.line(combiner_branch1_sample_albedo_local(i) + " = " + ref_sample_weight(combiner.branch1_ref));
             e.line(combiner_branch0_closure_weight_local(i) + " = " + combiner_weight_local(i));
             e.line(combiner_branch1_closure_weight_local(i) + " = " + combiner_weight_local(i));
             e.line(
@@ -883,6 +952,11 @@ std::string emit_bsdf_mix_root(const MxFlatRootDesc& desc)
         e.line(
             combiner_branch0_probability_local(i) + " = flat::balance_probability("
             + combiner_branch0_sample_albedo_local(i) + ", " + combiner_branch1_sample_albedo_local(i) + ")"
+        );
+        // The branches carry the factors of the mode, so their sum is the combiner's own.
+        e.line(
+            combiner_summary_local(i, "sample_weight") + " = " + combiner_weight_local(i) + " * ("
+            + combiner_branch0_sample_albedo_local(i) + " + " + combiner_branch1_sample_albedo_local(i) + ")"
         );
         e.begin("if (" + combiner_active_local(i) + " <= 0.0)");
         e.line(combiner_summary_local(i, "roughness") + " = RoughnessInformation()");

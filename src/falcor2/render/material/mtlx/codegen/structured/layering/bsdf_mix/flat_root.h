@@ -65,6 +65,9 @@ struct MxFlatBsdfDesc {
     // This BSDF's ExtraBsdfProperties row, or negative where it reports nothing
     // (extra_bsdf_property_rows in walker.h).
     int extra_property_row = -1;
+    // Whether this BSDF refracts light out through the material: a through-material
+    // transmission other than the diffuse one of a thin sheet.
+    bool refracts_through_material = false;
 };
 
 /// One normalized binary layering operation over BSDF or earlier-combiner refs.
@@ -79,6 +82,11 @@ struct MxFlatCombinerDesc {
     // add(in1, in2): branch0 = in1, branch1 = in2
     ClosureRef branch0_ref;
     ClosureRef branch1_ref;
+
+    // Whether this is a layer whose base can refract light out through the material
+    // (a coated glass). Only such a layer is met base first from behind, and only
+    // where that lobe has weight (ENABLE_BACK_FACE_LAYER_ORDER).
+    bool base_refracts = false;
 };
 
 /// Complete backend plan consumed by emit_bsdf_mix_root().
@@ -88,6 +96,9 @@ struct MxFlatRootDesc {
     std::vector<MxFlatBsdfDesc> bsdfs;
     std::vector<MxFlatCombinerDesc> combiners;
 };
+
+/// Whether any layer's order depends on the face a ray meets, so the root takes the face.
+bool root_reads_face(const MxFlatRootDesc& desc);
 
 /// Emit the typed flat-root implementation without consulting MaterialX graph
 /// objects or repeating layering analysis.

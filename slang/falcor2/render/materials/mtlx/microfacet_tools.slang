@@ -307,4 +307,25 @@ sample_ggx_reflection_lobe<TFresnel : IMxFresnelPolicy, TCompensation : IMxMicro
     return eval_ggx_reflection_lobe(dist, F, TCompensation::reflection_scale(roughness, wi.z, F), wi, wo);
 }
 
+// The least share of samples a refracting lobe keeps past the critical angle. The
+// estimate below can miss the few microfacets that still refract, and a sampler must
+// cover every direction the lobe evaluates to more than zero.
+public static const float REFRACTED_SAMPLE_SHARE_MIN = 0.05;
+
+// The root mean square of the share of light the visible microfacets refract, over a
+// fixed Hammersley set. The variance of choosing between a reflecting and a refracting
+// lobe is least where each is drawn in proportion to the root mean square of its value.
+public float refracted_sample_share<TFresnel : IMxFresnelPolicy>(MxGGXDist dist, TFresnel fresnel, float3 wi)
+{
+    const float3 wi_up = float3(wi.x, wi.y, abs(wi.z));
+    float sum = 0.0;
+    for (uint k = 0; k < LAYER_ALBEDO_SAMPLES; ++k) {
+        const float2 rnd = hammersley_2d(k, LAYER_ALBEDO_SAMPLES);
+        const float cos_theta = dot(dist.sample(wi_up, rnd.x, rnd.y), wi_up);
+        const float refracted = cos_theta > 0.0 ? saturate(1.0 - luminance(fresnel.eval(cos_theta))) : 0.0;
+        sum += refracted * refracted;
+    }
+    return clamp(sqrt(sum / float(LAYER_ALBEDO_SAMPLES)), REFRACTED_SAMPLE_SHARE_MIN, 1.0);
+}
+
 } // namespace mtlx

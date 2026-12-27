@@ -61,9 +61,11 @@ public struct BSDFSampleInput
 }
 
 /// Consume exactly four scalar dimensions in field order, preserving all seed bits.
+/// No lobe type is excluded. The ``= {}`` is what applies that field's default:
+/// Slang leaves a struct declared without an initializer undefined.
 public BSDFSampleInput make_bsdf_sample_input<S : ISampleGenerator>(inout S sg)
 {
-    BSDFSampleInput input;
+    BSDFSampleInput input = {};
     input.u_lobe = next_float(sg);
     input.u_dir = next_float2(sg);
     input.aux_seed = sg.next_uint();
@@ -298,9 +300,9 @@ public struct RoughnessInformation
     /// (``k_bsdf_kind_subsurface``), its mean free path per channel in scene
     /// units; zero otherwise. Reported for property extraction only; nothing in
     /// transport reads it. The subsurface radius shares this row rather than
-    /// taking its own because ``ExtraBsdfProperties`` sits just under D3D12's
-    /// 2048-byte structured-buffer element limit, and ``kind`` tells the two
-    /// apart.
+    /// taking its own because ``ExtraBsdfPropertiesReadback`` sits just under
+    /// D3D12's 2048-byte structured-buffer element limit, and ``kind`` tells the
+    /// two apart.
     public float3 extinction;
     /// Refractive index n of the same complex IOR, zero for non-conductors.
     /// Reported beside k for the same reason and read by nothing in transport:

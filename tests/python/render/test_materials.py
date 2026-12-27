@@ -1374,6 +1374,46 @@ def test_coat_pass_through_leaves_take_no_property_slot(
     assert max(albedos) == pytest.approx(0.5, abs=0.02)
 
 
+@pytest.mark.parametrize("device_type", helpers.DEFAULT_DEVICE_TYPES)
+def test_a_property_readback_counts_the_leaves_it_leaves_out(
+    request: pytest.FixtureRequest, device_type: spy.DeviceType
+) -> None:
+    # Eighteen coats over one base report nineteen leaves. The shader's report holds
+    # them all, and the readback, which D3D12 limits in size, returns the first
+    # sixteen with the material's own count.
+    _skip_materialx_on_cuda(
+        device_type, f2.MaterialXMaterial, nightly=bool(request.config.getoption("--nightly"))
+    )
+    coat_count = 18
+    device = helpers.get_device(device_type)
+    scene = f2.Scene.create(device)
+    material = scene.create_material(
+        f2.MaterialXMaterial,
+        f2.Properties(
+            {
+                "mtlx_buffer": _materialx_coat_stack_document(coat_count),
+                "mtlx_node_name": "material",
+                "mtlx_layering_mode": f2.MaterialXLayeringMode.bsdf_mix,
+            }
+        ),
+    )
+    scene.update()
+    module, helper = load_scene_sampling_module(device, scene)
+    extra_func = (
+        module["material_collect_extra_bsdf_properties_simple"].as_func().write(helper.bind_scene)
+    )
+    uvs = np.array([(0.5, 0.5)], dtype=np.float32)
+    wi = np.array([(0.0, 1.0, 0.0)], dtype=np.float32)
+    cursor = cast(spy.Tensor, extra_func(material, uvs, wi, wi)).cursor()
+    cursor.load()
+    result = cursor[0].read()
+
+    assert int(result["bsdf_count"]) == coat_count + 1
+    kinds = [float(kind) for kind in result["bsdf_kind"]]
+    assert len(kinds) == 16
+    assert all(kind != 0.0 for kind in kinds)
+
+
 _SHARED_GLASS_IOR = 1.5
 
 # One glass, a reflection-only dielectric layered over a transmission-only one,
@@ -1470,6 +1510,193 @@ def test_a_closure_shared_with_a_coat_still_transmits_on_its_own(
     f0 = ((_SHARED_GLASS_IOR - 1.0) / (_SHARED_GLASS_IOR + 1.0)) ** 2
     assert len(transmitting) == 1
     assert transmitting[0] == pytest.approx(1.0 - f0, abs=0.02)
+
+
+_COATED_GLASS_DOCUMENT = """<?xml version="1.0"?>
+<materialx version="1.39" colorspace="lin_rec709">
+  <dielectric_bsdf name="coat" type="BSDF">
+    <input name="ior" type="float" value="1.5" />
+    <input name="roughness" type="vector2" value="0.2, 0.2" />
+    <input name="scatter_mode" type="string" value="R" />
+  </dielectric_bsdf>
+  <dielectric_bsdf name="glass" type="BSDF">
+    <input name="ior" type="float" value="1.375" />
+    <input name="roughness" type="vector2" value="0.3, 0.3" />
+    <input name="scatter_mode" type="string" value="T" />
+  </dielectric_bsdf>
+  <oren_nayar_diffuse_bsdf name="diffuse" type="BSDF">
+    <input name="color" type="color3" value="0.5, 0.5, 0.5" />
+  </oren_nayar_diffuse_bsdf>
+  <translucent_bsdf name="cloth" type="BSDF">
+    <input name="color" type="color3" value="0.5, 0.5, 0.5" />
+  </translucent_bsdf>
+  <texcoord name="uv" type="vector2" />
+  <dotproduct name="uv_squared" type="float">
+    <input name="in1" type="vector2" nodename="uv" />
+    <input name="in2" type="vector2" nodename="uv" />
+  </dotproduct>
+  <ifgreater name="no_glass" type="float">
+    <input name="value1" type="float" nodename="uv_squared" />
+    <input name="value2" type="float" value="100.0" />
+    <input name="in1" type="float" value="1.0" />
+    <input name="in2" type="float" value="0.0" />
+  </ifgreater>
+  <mix name="unused_glass" type="BSDF">
+    <input name="fg" type="BSDF" nodename="glass" />
+    <input name="bg" type="BSDF" nodename="cloth" />
+    <input name="mix" type="float" nodename="no_glass" />
+  </mix>
+  <layer name="layered" type="BSDF">
+    <input name="top" type="BSDF" nodename="coat" />
+    <input name="base" type="BSDF" nodename="BASE" />
+  </layer>
+  <surface name="surface1" type="surfaceshader">
+    <input name="bsdf" type="BSDF" nodename="ROOT" />
+  </surface>
+  <surfacematerial name="material" type="material">
+    <input name="surfaceshader" type="surfaceshader" nodename="surface1" />
+  </surfacematerial>
+</materialx>"""
+
+
+@pytest.mark.parametrize("device_type", helpers.DEFAULT_DEVICE_TYPES)
+def test_a_coat_does_not_dim_light_that_leaves_through_the_glass_beneath_it(
+    request: pytest.FixtureRequest, device_type: spy.DeviceType
+) -> None:
+    # A ray from inside a coated glass meets the glass first. Under
+    # ENABLE_BACK_FACE_LAYER_ORDER it leaves as it does with no coat. The front face,
+    # the default, and a coat over an opaque base keep the specification's layer.
+    _skip_materialx_on_cuda(
+        device_type, f2.MaterialXMaterial, nightly=bool(request.config.getoption("--nightly"))
+    )
+    device = helpers.get_device(device_type)
+
+    def _normalize(direction: tuple[float, float, float]) -> tuple[float, ...]:
+        return tuple(float(v) for v in np.asarray(direction) / np.linalg.norm(direction))
+
+    front, behind = _normalize((0.3, 0.9, 0.1)), _normalize((0.3, -0.9, 0.1))
+    through = {"front": _normalize((-0.2, -0.95, 0.0)), "behind": _normalize((-0.2, 0.95, 0.0))}
+    mirrored = {"front": _normalize((-0.3, 0.9, -0.1)), "behind": _normalize((-0.3, -0.9, -0.1))}
+
+    def evaluate(base: str, root: str, base_first: bool) -> dict[tuple[str, str], tuple[float, float]]:
+        scene = f2.Scene.create(device)
+        document = _COATED_GLASS_DOCUMENT.replace("BASE", base).replace("ROOT", root)
+        material = scene.create_material(
+            f2.MaterialXMaterial,
+            f2.Properties(
+                {
+                    "mtlx_buffer": document,
+                    "mtlx_node_name": "material",
+                    "mtlx_layering_mode": f2.MaterialXLayeringMode.bsdf_mix,
+                }
+            ),
+        )
+        scene.update()
+        module, helper = load_scene_sampling_module(device, scene)
+        function = (
+            module["material_eval_with_pdf_simple"]
+            .as_func()
+            .constants({"ENABLE_BACK_FACE_LAYER_ORDER": base_first})
+            .write(helper.bind_scene)
+        )
+        values = {}
+        for face, wi in (("front", front), ("behind", behind)):
+            for kind, wo in (("through", through[face]), ("mirrored", mirrored[face])):
+                result = function(material, spy.float2(0.5, 0.5), spy.float3(*wi), spy.float3(*wo))
+                values[face, kind] = (float(result["value"].x), float(result["pdf"]))
+        return values
+
+    bare = evaluate("glass", "glass", True)
+    default = evaluate("glass", "layered", False)
+    ordered = evaluate("glass", "layered", True)
+
+    # From behind, the glass passes what it passes bare, and the coat still reflects.
+    assert bare["behind", "through"][0] > 0.0
+    assert default["behind", "through"][0] < 0.98 * bare["behind", "through"][0]
+    assert ordered["behind", "through"][0] == pytest.approx(bare["behind", "through"][0], rel=1e-4)
+    assert ordered["behind", "mirrored"][0] == pytest.approx(default["behind", "mirrored"][0], rel=1e-4)
+    assert ordered["behind", "mirrored"][0] > 0.0
+
+    # The front face is the specification's in both.
+    for kind in ("through", "mirrored"):
+        assert ordered["front", kind] == default["front", kind]
+    assert ordered["front", "through"][0] < 0.98 * bare["front", "through"][0]
+
+    # A base that refracts no light out through the material is layered as before: an
+    # opaque one, a cloth, whose translucence is that of a thin sheet, and a cloth
+    # whose material also holds a glass at no weight, as a uber-shader does.
+    for base in ("diffuse", "cloth", "unused_glass"):
+        assert evaluate(base, "layered", True) == evaluate(base, "layered", False)
+    assert evaluate("cloth", "layered", True)["behind", "through"][0] > 0.0
+
+
+@pytest.mark.parametrize("device_type", helpers.DEFAULT_DEVICE_TYPES)
+@pytest.mark.parametrize("combine", ["layer", "add"])
+def test_a_ray_that_cannot_leave_a_glass_draws_few_samples_through_it(
+    request: pytest.FixtureRequest, device_type: spy.DeviceType, combine: str
+) -> None:
+    # Past the critical angle every microfacet of a smooth glass reflects, and a sample
+    # of the refracting lobe is lost. The lobe keeps a small share there, because the
+    # sampler must cover each direction it can evaluate, and the energy is the same.
+    _skip_materialx_on_cuda(
+        device_type, f2.MaterialXMaterial, nightly=bool(request.config.getoption("--nightly"))
+    )
+    first, second = ("top", "base") if combine == "layer" else ("in1", "in2")
+    lobe = """<dielectric_bsdf name="{0}" type="BSDF"><input name="ior" type="float" value="1.5" />
+      <input name="roughness" type="vector2" value="0.01, 0.01" />
+      <input name="scatter_mode" type="string" value="{0}" /></dielectric_bsdf>"""
+    document = f"""<?xml version="1.0"?>
+<materialx version="1.39">
+  {lobe.format("R")}
+  {lobe.format("T")}
+  <{combine} name="glass" type="BSDF">
+    <input name="{first}" type="BSDF" nodename="R" />
+    <input name="{second}" type="BSDF" nodename="T" />
+  </{combine}>
+  <surface name="surface1" type="surfaceshader">
+    <input name="bsdf" type="BSDF" nodename="glass" />
+  </surface>
+  <surfacematerial name="material" type="material">
+    <input name="surfaceshader" type="surfaceshader" nodename="surface1" />
+  </surfacematerial>
+</materialx>"""
+    device = helpers.get_device(device_type)
+    scene = f2.Scene.create(device)
+    material = scene.create_material(
+        f2.MaterialXMaterial,
+        f2.Properties(
+            {
+                "mtlx_buffer": document,
+                "mtlx_node_name": "material",
+                "mtlx_layering_mode": f2.MaterialXLayeringMode.bsdf_mix,
+            }
+        ),
+    )
+    scene.update()
+    module, helper = load_scene_sampling_module(device, scene)
+    function = (
+        module["material_sample_simple<UniformSampleGenerator>"]
+        .as_func()
+        .constants({"ENABLE_BACK_FACE_LAYER_ORDER": True})
+        .write(helper.bind_scene)
+    )
+    count = 4096
+    seeds = np.random.default_rng(5).integers(0, 2**32, (count, 3), dtype=np.uint32)
+
+    def sample(degrees: float) -> np.ndarray:
+        angle = np.radians(degrees)
+        wi = spy.float3(float(np.sin(angle)), float(-np.cos(angle)), 0.0)
+        cursor = cast(spy.Tensor, function(seeds, material, spy.float2(0.5, 0.5), wi)).cursor()
+        cursor.load()
+        return np.array([cursor[i].read()["weight"].x for i in range(count)])
+
+    trapped = sample(60.0)
+    assert (trapped == 0.0).mean() < 0.1
+    assert trapped.mean() == pytest.approx(1.0, abs=0.02)
+    # Where the light does leave, the refracting lobe draws nearly every sample.
+    leaving = sample(20.0)
+    assert (leaving == 0.0).mean() < 0.01
+    assert leaving.mean() == pytest.approx(1.0, abs=0.02)
 
 
 _SUBSURFACE_RADIUS = (0.4, 0.2, 0.1)
@@ -1645,9 +1872,9 @@ def test_a_diffuse_leaf_reports_a_color_above_one_as_authored(
     request: pytest.FixtureRequest, device_type: spy.DeviceType, node: str, row: str
 ) -> None:
     # A color is a soft [0, 1]: a graded color above 1 scatters more than
-    # reaches it, as the lobe evaluates it and as RenderMan's Lama renders it,
-    # so the property stream reports it unclamped. Saturating the row read a
-    # translucent color of 3.1 as 1. Below 0 it is floored.
+    # reaches it, as the lobe evaluates it, so the property stream reports it
+    # unclamped. Saturating the row read a translucent color of 3.1 as 1. Below 0
+    # it is floored.
     _skip_materialx_on_cuda(
         device_type, f2.MaterialXMaterial, nightly=bool(request.config.getoption("--nightly"))
     )
