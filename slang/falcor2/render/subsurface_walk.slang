@@ -26,6 +26,8 @@ implementing render;
 /// * A path leaves the mesh wherever it next meets the surface, through a
 ///   diffuse exit lobe, except that the entry segment alone may be turned back
 ///   by total internal reflection at the interface's relative index.
+/// * On request, a walk passes the surfaces that lie inside the one it entered, and
+///   leaves at the outermost. Parts that overlap then scatter as one body.
 ///
 /// [Chiang2016] Chiang, M. J.-Y., Kutz, P., and Burley, B. "Practical and
 /// controllable subsurface scattering for production path tracing." ACM
@@ -149,6 +151,9 @@ public struct SubsurfaceExit
 public static const uint SUBSURFACE_MAX_STEPS = 256;
 public static const float SUBSURFACE_ROULETTE_THRESHOLD = 0.2;
 
+/// The most surfaces one segment of a walk passes on its way to the outermost.
+public static const uint SUBSURFACE_MAX_CROSSINGS = 64;
+
 /// Run a subsurface walk.
 ///
 /// The walk is a renderer-level routine of unbounded length, so unlike BSDF and
@@ -163,6 +168,9 @@ public static const float SUBSURFACE_ROULETTE_THRESHOLD = 0.2;
 /// @param ray_offset The entry hit's ``SurfaceInteraction.ray_offset``. Where it is given, the
 ///     walk leaves a surface by the least step that clears it; zero takes the standard step,
 ///     which passes over a gap or a part thinner than itself.
+/// @param to_outermost Whether the walk leaves only at the outermost surface. It counts the
+///     surfaces it is inside of by the way each one faces, so their normals must point
+///     outward. Otherwise it leaves at the first surface it meets.
 public SubsurfaceExit trace_subsurface_walk<I : ISceneIntersector, S : ISampleGenerator>(
     I intersector,
     const float3 position_ws,
@@ -171,7 +179,8 @@ public SubsurfaceExit trace_subsurface_walk<I : ISceneIntersector, S : ISampleGe
     const SubsurfaceParameters params,
     inout S sg,
     const Conditional<float, ENABLE_PRECISE_RAY_OFFSETS> ray_offset
-    = Conditional<float, ENABLE_PRECISE_RAY_OFFSETS>(0.0)
+    = Conditional<float, ENABLE_PRECISE_RAY_OFFSETS>(0.0),
+    const bool to_outermost = false
 )
 {
     SubsurfaceExit result = {};
@@ -192,19 +201,35 @@ public SubsurfaceExit trace_subsurface_walk<I : ISceneIntersector, S : ISampleGe
     float3 position = position_ws;
     float3 trace_origin = offset_surface_ray_origin(position_ws, -normal_ws, ray_offset);
     bool first_segment = true;
+    // The surfaces the walk is inside of, the one it entered included.
+    int inside = 1;
 
     for (uint step = 0; step < SUBSURFACE_MAX_STEPS; ++step) {
         float distance;
         if (!sampler.sample_distance(throughput, make_volume_distance_sample_input(sg), distance))
             return result;
 
-        const IHitInfo hit = intersector.intersect(Ray(trace_origin, dir_ws, 0.0, float.MAX));
-        if (!hit.valid) {
-            // The mesh is not closed along this direction: the walk is lost.
-            return result;
+        IHitInfo hit;
+        SurfaceInteraction si;
+        float hit_distance;
+        for (uint crossing = 0;; ++crossing) {
+            hit = intersector.intersect(Ray(trace_origin, dir_ws, 0.0, float.MAX));
+            if (!hit.valid || crossing > SUBSURFACE_MAX_CROSSINGS) {
+                // The mesh is not closed along this direction: the walk is lost.
+                return result;
+            }
+            si = g_scene.make_surface_interaction(hit, -dir_ws);
+            hit_distance = length(si.position_ws - position);
+            if (!to_outermost || distance < hit_distance)
+                break;
+            // The segment reaches this surface, and goes on through it unless it is the outermost.
+            const bool leaves = dot(si.normal_ws, dir_ws) > 0.0;
+            inside += leaves ? -1 : 1;
+            if (inside <= 0)
+                break;
+            const float3 onward = leaves ? si.normal_ws : -si.normal_ws;
+            trace_origin = offset_surface_ray_origin(si.position_ws, onward, si.ray_offset);
         }
-        const SurfaceInteraction si = g_scene.make_surface_interaction(hit, -dir_ws);
-        const float hit_distance = length(si.position_ws - position);
 
         if (distance >= hit_distance) {
             // The segment reaches the surface before scattering.
@@ -218,6 +243,7 @@ public SubsurfaceExit trace_subsurface_walk<I : ISceneIntersector, S : ISampleGe
                 trace_origin = offset_surface_ray_origin(si.position_ws, inward, si.ray_offset);
                 dir_ws = cosine_direction(inward, next_float2(sg));
                 first_segment = true;
+                inside = 1;
                 continue;
             }
             result.hit = hit.pack();

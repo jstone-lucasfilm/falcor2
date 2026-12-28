@@ -17,7 +17,8 @@ public float3 subsurface_reflection(
     float3 albedo,
     float3 radius,
     float anisotropy,
-    float ior
+    float ior,
+    bool to_outermost
 )
 {
     UniformSampleGenerator sg = UniformSampleGenerator(seed * 1048576u + thread_id);
@@ -30,7 +31,10 @@ public float3 subsurface_reflection(
     const Frame frame = Frame(-normal_ws);
     const float3 dir = frame.to_global(square_to_cosine_hemisphere_polar(next_float2(sg)));
     RayQuerySceneIntersector intersector = RayQuerySceneIntersector();
-    const SubsurfaceExit exit = trace_subsurface_walk(intersector, entry_ws, normal_ws, dir, params, sg);
+    const Conditional<float, ENABLE_PRECISE_RAY_OFFSETS> standard_offset
+        = Conditional<float, ENABLE_PRECISE_RAY_OFFSETS>(0.0);
+    const SubsurfaceExit exit
+        = trace_subsurface_walk(intersector, entry_ws, normal_ws, dir, params, sg, standard_offset, to_outermost);
     if (!exit.valid)
         return float3(0.0);
     const SurfaceInteraction si = g_scene.make_surface_interaction(exit.hit.unpack(), normal_ws);

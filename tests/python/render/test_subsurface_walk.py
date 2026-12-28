@@ -131,20 +131,22 @@ def _reference_reflectance(
     return out / paths
 
 
-def _slab_scene(device: spy.Device, depth: float = DEPTH) -> f2.Scene:
+def _slab_scene(
+    device: spy.Device, depth: float = DEPTH, slabs: tuple[tuple[float, float], ...] | None = None
+) -> f2.Scene:
+    """A slab ``depth`` deep below z = 0, or one closed slab for each (top, bottom) of ``slabs``."""
     scene = f2.Scene.create(device)
     material = scene.create_material(f2.StandardMaterial)
-    h, d = HALF_WIDTH, depth
-    corners = np.array(
-        [[x, y, z] for z in (0.0, -d) for y in (-h, h) for x in (-h, h)], dtype=np.float32
-    )
+    h = HALF_WIDTH
     # Outward-wound quads: top, bottom, and the four sides.
     quads = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
     positions, indices = [], []
-    for quad in quads:
-        base = len(positions)
-        positions.extend(corners[list(quad)])
-        indices.extend([[base, base + 1, base + 2], [base, base + 2, base + 3]])
+    for span in slabs or ((0.0, -depth),):
+        corners = np.array([[x, y, z] for z in span for y in (-h, h) for x in (-h, h)], dtype=np.float32)
+        for quad in quads:
+            base = len(positions)
+            positions.extend(corners[list(quad)])
+            indices.extend([[base, base + 1, base + 2], [base, base + 2, base + 3]])
     positions = np.array(positions, dtype=np.float32)
     normals = np.zeros_like(positions)
     for i in range(0, len(positions), 4):
@@ -165,8 +167,15 @@ def _slab_scene(device: spy.Device, depth: float = DEPTH) -> f2.Scene:
     return scene
 
 
-def _device_reflectance(device: spy.Device, albedo: float, ior: float = 1.0, anisotropy: float = 0.0) -> float:
-    scene = _slab_scene(device)
+def _device_reflectance(
+    device: spy.Device,
+    albedo: float,
+    ior: float = 1.0,
+    anisotropy: float = 0.0,
+    slabs: tuple[tuple[float, float], ...] | None = None,
+    to_outermost: bool = False,
+) -> float:
+    scene = _slab_scene(device, slabs=slabs)
     helper = SceneShaderHelper(device)
     module, _ = helper.prepare(scene, spy.Module.load_from_file(device, "render/test_subsurface_walk.slang"))
     walk = (
@@ -185,6 +194,7 @@ def _device_reflectance(device: spy.Device, albedo: float, ior: float = 1.0, ani
         spy.float3(RADIUS),
         anisotropy,
         ior,
+        to_outermost,
     ).to_numpy()
     return float(np.asarray(result).reshape(-1, 3).mean(axis=0).mean())
 
@@ -309,3 +319,22 @@ def test_a_walk_stays_in_a_part_thinner_than_the_standard_step(
     ).to_numpy()
     share = float(np.asarray(leaves).mean())
     assert share > 0.9 if precise else share == 0.0
+
+
+@pytest.mark.parametrize("device_type", helpers.DEFAULT_DEVICE_TYPES)
+def test_a_walk_to_the_outermost_surface_takes_overlapping_parts_as_one(
+    device_type: spy.DeviceType, device: spy.Device
+) -> None:
+    # A thin slab lies over a deep one and overlaps it by half its depth. A walk that
+    # leaves at the first surface it meets does so at the deep slab's top, inside the
+    # thin one. One that goes on to the outermost scatters as it does in a single slab.
+    albedo = 0.5
+    overlapping = ((0.0, -RADIUS), (-0.5 * RADIUS, -DEPTH))
+    one_slab = _device_reflectance(device, albedo)
+    first = _device_reflectance(device, albedo, slabs=overlapping)
+    outermost = _device_reflectance(device, albedo, slabs=overlapping, to_outermost=True)
+    assert abs(first - one_slab) > 0.1
+    assert outermost == pytest.approx(one_slab, rel=0.02)
+    # Alone, a closed slab has no surface inside it, and the switch changes nothing
+    # beyond the rounding of a kernel compiled apart.
+    assert _device_reflectance(device, albedo, to_outermost=True) == pytest.approx(one_slab, rel=1e-3)
