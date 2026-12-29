@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
+#include <mutex>
 #include <optional>
 #include <string_view>
 #include <unordered_map>
@@ -671,8 +672,59 @@ bool can_share_libraries(
     return desc.node_name.empty() || document->getDescendant(desc.node_name) != nullptr;
 }
 
-std::unordered_set<const mx::NodeGraph*>
-import_libraries(const mx::DocumentPtr& document, const CodeGenDesc& desc, bool has_includes)
+/// Identify the content of custom library roots by each definition file's
+/// path, size and modification time.
+std::string custom_library_signature(const std::vector<std::filesystem::path>& roots)
+{
+    std::string signature;
+    for (const std::filesystem::path& root : roots) {
+        std::vector<std::string> entries;
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(root)) {
+            if (!entry.is_regular_file() || entry.path().extension() != ".mtlx")
+                continue;
+            entries.push_back(
+                entry.path().generic_string() + '|' + std::to_string(entry.file_size()) + '|'
+                + std::to_string(entry.last_write_time().time_since_epoch().count())
+            );
+        }
+        std::sort(entries.begin(), entries.end());
+        signature += root.generic_string() + '\n';
+        for (const std::string& entry : entries)
+            signature += entry + '\n';
+        signature += '\n';
+    }
+    return signature;
+}
+
+/// Whether authored content can only use library definitions. Anything else
+/// (a definition, an implementation, a typedef, ...) may change how library
+/// elements resolve, so such a document is validated whole.
+bool authored_content_only_uses_libraries(const std::vector<mx::ElementPtr>& authored)
+{
+    for (const mx::ElementPtr& child : authored) {
+        if (child->isA<mx::Node>() || child->isA<mx::Output>() || child->isA<mx::CommentElement>())
+            continue;
+        if (const mx::NodeGraphPtr graph = child->asA<mx::NodeGraph>(); graph && !graph->hasNodeDefString())
+            continue;
+        return false;
+    }
+    return true;
+}
+
+/// The imported library states this process has validated, by
+/// library_validation_key.
+std::mutex g_validated_libraries_mutex;
+std::unordered_set<std::string> g_validated_libraries;
+
+/// `library_signature`, when given, receives an identity of the content of the
+/// imported libraries where that content is fixed for the process and the
+/// libraries were imported into the document, and is left empty otherwise.
+std::unordered_set<const mx::NodeGraph*> import_libraries(
+    const mx::DocumentPtr& document,
+    const CodeGenDesc& desc,
+    bool has_includes,
+    std::string* library_signature = nullptr
+)
 {
     struct BuiltinLibraries {
         mx::ConstDocumentPtr standard;
@@ -752,6 +804,10 @@ import_libraries(const mx::DocumentPtr& document, const CodeGenDesc& desc, bool 
         libraries.falcor
     );
     import_custom_libraries(document, custom_roots);
+    // The cached built-in libraries cannot change, and the custom roots are
+    // identified by their files.
+    if (library_signature && libraries.standard && libraries.falcor && standard_loaded)
+        *library_signature = "libraries\n" + custom_library_signature(custom_roots);
     return builtin_node_graphs;
 }
 
@@ -776,8 +832,34 @@ std::string sanitize_shader_name(std::string value)
 
 } // namespace
 
-mx::DocumentPtr
-load_and_validate_document(const CodeGenDesc& desc, std::unordered_set<const mx::NodeGraph*>& builtin_node_graphs)
+bool validate_document(
+    const mx::Document& document,
+    const std::unordered_set<const mx::Element*>& validated,
+    std::string* message
+)
+{
+    if (validated.empty())
+        return document.validate(message);
+    bool valid = true;
+    // Document::validate's own checks, then each remaining child's.
+    const std::pair<int, int> expected_version(MATERIALX_MAJOR_VERSION, MATERIALX_MINOR_VERSION);
+    if (document.getVersionIntegers() != expected_version) {
+        valid = false;
+        if (message)
+            *message += "Unsupported document version: " + document.asString() + "\n";
+    }
+    for (const mx::ElementPtr& child : document.getChildren()) {
+        if (!validated.contains(child.get()))
+            valid = child->validate(message) && valid;
+    }
+    return valid;
+}
+
+mx::DocumentPtr load_and_validate_document(
+    const CodeGenDesc& desc,
+    std::unordered_set<const mx::NodeGraph*>& builtin_node_graphs,
+    std::unordered_set<const mx::Element*>& validated_library_elements
+)
 {
     mx::DocumentPtr document = mx::createDocument();
 
@@ -833,14 +915,56 @@ load_and_validate_document(const CodeGenDesc& desc, std::unordered_set<const mx:
 
     // Import definitions before inserting compatible-width conversions, then
     // validate the complete mutated document before selecting a root.
-    builtin_node_graphs = import_libraries(document, desc, has_includes);
+    const std::vector<mx::ElementPtr> authored = document->getChildren();
+    std::string library_signature;
+    builtin_node_graphs = import_libraries(document, desc, has_includes, &library_signature);
+
+    // A document carries a private copy of the libraries, and validating that
+    // copy costs far more than validating what was authored. The copy's state
+    // after make_ports_compatible is a function of the library files and of
+    // which of their children were imported, as long as the authored content
+    // defines nothing. Validate each such state once for the process, and the
+    // authored children of every document.
+    std::unordered_set<const mx::Element*> imported;
+    std::string library_key;
+    if (!library_signature.empty() && authored_content_only_uses_libraries(authored)) {
+        std::unordered_set<const mx::Element*> authored_set;
+        for (const mx::ElementPtr& child : authored)
+            authored_set.insert(child.get());
+        library_key = std::move(library_signature);
+        for (const mx::ElementPtr& child : document->getChildren()) {
+            if (authored_set.contains(child.get()))
+                continue;
+            imported.insert(child.get());
+            // An authored child that shadows a library child keeps it out of
+            // the import, so the imported names are part of the state.
+            library_key += child->getName();
+            library_key += '\n';
+        }
+    }
+
     make_ports_compatible(document);
+
+    bool library_validated = false;
+    if (!imported.empty()) {
+        std::lock_guard lock(g_validated_libraries_mutex);
+        library_validated = g_validated_libraries.contains(library_key);
+    }
+    validated_library_elements.clear();
+    if (library_validated)
+        validated_library_elements = imported;
     std::string validation_message;
     FALCOR_CHECK(
-        document->validate(&validation_message),
+        validate_document(*document, validated_library_elements, &validation_message),
         "MaterialX 1.39 validation failed with message:\n{}",
         validation_message
     );
+    if (!imported.empty() && !library_validated) {
+        // The whole document was valid, so its imported children are.
+        std::lock_guard lock(g_validated_libraries_mutex);
+        g_validated_libraries.insert(std::move(library_key));
+        validated_library_elements = std::move(imported);
+    }
 
     return document;
 }
@@ -848,7 +972,8 @@ load_and_validate_document(const CodeGenDesc& desc, std::unordered_set<const mx:
 mx::DocumentPtr load_and_validate_document(const CodeGenDesc& desc)
 {
     std::unordered_set<const mx::NodeGraph*> ignored_builtin_node_graphs;
-    return load_and_validate_document(desc, ignored_builtin_node_graphs);
+    std::unordered_set<const mx::Element*> ignored_validated_library_elements;
+    return load_and_validate_document(desc, ignored_builtin_node_graphs, ignored_validated_library_elements);
 }
 
 LoadedDocument select_document_root(mx::DocumentPtr document, const CodeGenDesc& desc)
@@ -954,8 +1079,13 @@ LoadedDocument select_document_root(mx::DocumentPtr document, const CodeGenDesc&
 LoadedDocument load_and_select_document(const CodeGenDesc& desc)
 {
     std::unordered_set<const mx::NodeGraph*> builtin_node_graphs;
-    LoadedDocument loaded = select_document_root(load_and_validate_document(desc, builtin_node_graphs), desc);
+    std::unordered_set<const mx::Element*> validated_library_elements;
+    LoadedDocument loaded = select_document_root(
+        load_and_validate_document(desc, builtin_node_graphs, validated_library_elements),
+        desc
+    );
     loaded.builtin_node_graphs = std::move(builtin_node_graphs);
+    loaded.validated_library_elements = std::move(validated_library_elements);
     return loaded;
 }
 

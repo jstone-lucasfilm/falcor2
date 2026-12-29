@@ -27,7 +27,19 @@ struct LoadedDocument {
     /// only user-authored graph names and bindings are canonicalized. The
     /// document owns these non-owning identities throughout code generation.
     std::unordered_set<const MaterialX::NodeGraph*> builtin_node_graphs;
+    /// Children imported from libraries whose validation this process has
+    /// already made, in the state the import left them (see
+    /// validate_document). Empty when the whole document is validated.
+    std::unordered_set<const MaterialX::Element*> validated_library_elements;
 };
+
+/// MaterialX validation of a document, without the children in `validated`.
+/// With an empty set this is Document::validate.
+bool validate_document(
+    const MaterialX::Document& document,
+    const std::unordered_set<const MaterialX::Element*>& validated,
+    std::string* message
+);
 
 /// Load the authored document, import libraries, make connected ports
 /// compatible, and validate the resulting MaterialX document.

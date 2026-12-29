@@ -5,6 +5,8 @@
 
 #include <MaterialXCore/Document.h>
 
+#include <unordered_set>
+
 namespace falcor::mtlx::structured::document_passes {
 
 /// Give each layering context of a shared BSDF its own node.
@@ -23,7 +25,10 @@ namespace falcor::mtlx::structured::document_passes {
 /// shared, so a document without such a closure is left unchanged. The pass
 /// works on the graph that holds `root`; implementation nodegraphs are read,
 /// never edited. Returns the number of nodes added.
-std::size_t
-split_shared_closures_by_layering_context(MaterialX::Document& document, const MaterialX::TypedElementPtr& root);
+std::size_t split_shared_closures_by_layering_context(
+    MaterialX::Document& document,
+    const MaterialX::TypedElementPtr& root,
+    std::unordered_set<const MaterialX::Element*>* mutated_graphs = nullptr
+);
 
 } // namespace falcor::mtlx::structured::document_passes

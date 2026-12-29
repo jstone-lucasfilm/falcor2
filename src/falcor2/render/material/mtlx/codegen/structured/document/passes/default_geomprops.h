@@ -6,6 +6,7 @@
 #include <MaterialXCore/Document.h>
 
 #include <span>
+#include <unordered_set>
 
 namespace falcor::mtlx::structured::document_passes {
 
@@ -15,7 +16,8 @@ namespace falcor::mtlx::structured::document_passes {
 void materialize_default_geomprops(
     MaterialX::Document& document,
     const MaterialX::TypedElementPtr& root,
-    std::span<const MaterialX::OutputPtr> additional_outputs
+    std::span<const MaterialX::OutputPtr> additional_outputs,
+    std::unordered_set<const MaterialX::Element*>* mutated_graphs = nullptr
 );
 
 } // namespace falcor::mtlx::structured::document_passes

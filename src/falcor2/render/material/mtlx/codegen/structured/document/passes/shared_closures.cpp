@@ -137,8 +137,9 @@ void collect_contexts(
 
 class Splitter {
 public:
-    explicit Splitter(const std::map<mx::NodePtr, int>& contexts)
+    Splitter(const std::map<mx::NodePtr, int>& contexts, std::unordered_set<const mx::Element*>* mutated_graphs)
         : m_contexts(contexts)
+        , m_mutated_graphs(mutated_graphs)
     {
     }
 
@@ -161,6 +162,8 @@ public:
             );
             instance->copyContentFrom(node);
             ++m_added;
+            if (m_mutated_graphs)
+                m_mutated_graphs->insert(graph.get());
         }
         m_instances[key] = instance;
         for (const mx::InputPtr& input : instance->getInputs()) {
@@ -170,8 +173,11 @@ public:
             if (!upstream)
                 continue;
             const mx::NodePtr specialized = specialize(upstream, input_context(instance, input, beneath));
-            if (specialized != upstream)
+            if (specialized != upstream) {
                 input->setNodeName(specialized->getName());
+                if (m_mutated_graphs)
+                    m_mutated_graphs->insert(instance->getParent().get());
+            }
         }
         return instance;
     }
@@ -180,13 +186,18 @@ public:
 
 private:
     const std::map<mx::NodePtr, int>& m_contexts;
+    std::unordered_set<const mx::Element*>* m_mutated_graphs;
     std::map<std::pair<mx::NodePtr, bool>, mx::NodePtr> m_instances;
     std::size_t m_added = 0;
 };
 
 } // namespace
 
-std::size_t split_shared_closures_by_layering_context(mx::Document& document, const mx::TypedElementPtr& root)
+std::size_t split_shared_closures_by_layering_context(
+    mx::Document& document,
+    const mx::TypedElementPtr& root,
+    std::unordered_set<const mx::Element*>* mutated_graphs
+)
 {
     mx::NodePtr root_node = root ? root->asA<mx::Node>() : nullptr;
     if (!root_node && root) {
@@ -205,7 +216,7 @@ std::size_t split_shared_closures_by_layering_context(mx::Document& document, co
     if (!any_conflict)
         return 0;
 
-    Splitter splitter(contexts);
+    Splitter splitter(contexts, mutated_graphs);
     splitter.specialize(root_node, false);
     return splitter.added();
 }

@@ -1379,8 +1379,11 @@ std::unique_ptr<CodeGenResult> generate_impl(const CodeGenDesc& desc, CodeGenCac
     // target-specific declaration so MaterialX falls back through
     // genslangpt -> genslang -> genglsl to the inherited dFdx/dFdy version.
     // Shared libraries already selected their immutable derivative variant.
-    if (desc.use_slang_derivatives && !loaded.document->hasDataLibrary())
+    if (desc.use_slang_derivatives && !loaded.document->hasDataLibrary()) {
         loaded.document->removeImplementation("IM_heighttonormal_vector3_genslangpt");
+        // The imported library is no longer in the state that was validated.
+        loaded.validated_library_elements.clear();
+    }
 
     // MaterialX normally supplies default geomprops implicitly. Materialize
     // them before ShaderGraph construction so graph optimization and static
@@ -1401,7 +1404,8 @@ std::unique_ptr<CodeGenResult> generate_impl(const CodeGenDesc& desc, CodeGenCac
         loaded.root,
         loaded.additional_outputs,
         is_editable,
-        moved_inputs
+        moved_inputs,
+        loaded.validated_library_elements
     );
 
     MaterialXResources resources;

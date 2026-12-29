@@ -11,6 +11,7 @@
 #include <functional>
 #include <span>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace falcor::mtlx::structured {
 
@@ -46,7 +47,8 @@ void apply_document_transforms(
     const MaterialX::TypedElementPtr& root,
     std::span<const MaterialX::OutputPtr> additional_outputs,
     const EditableInputPredicate& is_editable,
-    MovedInputPaths& moved_inputs
+    MovedInputPaths& moved_inputs,
+    const std::unordered_set<const MaterialX::Element*>& validated_library_elements = {}
 );
 
 } // namespace falcor::mtlx::structured

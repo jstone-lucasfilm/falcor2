@@ -59,7 +59,8 @@ bool materialize_default_geomprop(const mx::GraphElementPtr& graph, const mx::No
 void materialize_default_geomprops(
     mx::Document& document,
     const mx::TypedElementPtr& root,
-    std::span<const mx::OutputPtr> additional_outputs
+    std::span<const mx::OutputPtr> additional_outputs,
+    std::unordered_set<const mx::Element*>* mutated_graphs
 )
 {
     std::unordered_set<mx::NodePtr> reachable;
@@ -97,8 +98,10 @@ void materialize_default_geomprops(
     }
     for (const auto& [node, node_def] : node_definitions) {
         const mx::GraphElementPtr graph = node->getParent()->asA<mx::GraphElement>();
-        for (const mx::InputPtr& input : node_def->getActiveInputs())
-            materialize_default_geomprop(graph, node, input);
+        for (const mx::InputPtr& input : node_def->getActiveInputs()) {
+            if (materialize_default_geomprop(graph, node, input) && mutated_graphs)
+                mutated_graphs->insert(graph.get());
+        }
     }
 }
 
